@@ -96,7 +96,7 @@ thriftfmt --stdin --assume-filename foo.thrift < input.thrift
 
 ### Fail-closed behavior (important)
 
-`thriftfmt` refuses to format when it cannot do so safely (for example, parser/lexer alignment problems or unsafe syntax diagnostics).
+`thriftfmt` refuses to format any file that has a syntax error, such as a missing `}`, a stray token, or an unterminated string or comment. It also refuses invalid UTF-8 and parser/lexer alignment problems. Fix the reported errors and format again; `--range` refuses too, even when the selected range itself is valid. With `--write` the file is left untouched, and `--check` exits `2` instead of `0` or `1`.
 
 When that happens it prints:
 
@@ -222,7 +222,7 @@ Correctness guardrails:
 Current fail behavior:
 
 - editor lifecycle is fail-open: if the parser backend is unavailable for the current version, `thriftls` still advances the document snapshot and publishes parser/internal diagnostics for that version
-- formatting is fail-closed: unsafe parse state returns an error instead of guessed edits
+- formatting is fail-closed: document and range formatting return `RequestFailed` with no edits while the file has any syntax error, instead of guessed edits
 
 Changed-range lint:
 

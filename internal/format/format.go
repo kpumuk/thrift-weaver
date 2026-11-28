@@ -81,15 +81,16 @@ func Source(ctx context.Context, src []byte, uri string, opts Options) (Result, 
 	return Document(ctx, tree, opts)
 }
 
+// hasUnsafeSyntaxDiagnostics reports whether the lexer or parser found any
+// syntax error. Every lexer error token, ERROR node, and MISSING node carries a
+// SeverityError diagnostic; formatting recovery nodes can invent, merge, or
+// comment out tokens, so any such diagnostic refuses formatting.
 func hasUnsafeSyntaxDiagnostics(diags []syntax.Diagnostic) bool {
 	for _, d := range diags {
 		if d.Source == "formatter" {
 			continue
 		}
-		if !d.Recoverable {
-			return true
-		}
-		if d.Source == "lexer" && isUnsafeLexerDiagnostic(d) {
+		if !d.Recoverable || d.Severity == syntax.SeverityError {
 			return true
 		}
 	}
@@ -122,18 +123,9 @@ func prepareFormatting(ctx context.Context, tree *syntax.Tree, opts Options) (Op
 	case tree.Root == syntax.NoNode:
 		return normOpts, policy, diags, unsafeFormattingErr(UnsafeReasonSyntaxErrors, "syntax tree root is missing")
 	case hasUnsafeSyntaxDiagnostics(tree.Diagnostics):
-		return normOpts, policy, diags, unsafeFormattingErr(UnsafeReasonSyntaxErrors, "unsafe lexer/parser diagnostics present")
+		return normOpts, policy, diags, unsafeFormattingErr(UnsafeReasonSyntaxErrors, "file has syntax errors")
 	default:
 		return normOpts, policy, diags, nil
-	}
-}
-
-func isUnsafeLexerDiagnostic(d syntax.Diagnostic) bool {
-	switch string(d.Code) {
-	case "LEX_UNTERMINATED_STRING", "LEX_UNTERMINATED_BLOCK_COMMENT":
-		return true
-	default:
-		return false
 	}
 }
 

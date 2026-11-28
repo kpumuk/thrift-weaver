@@ -1,9 +1,12 @@
 package format
 
 import (
+	"bytes"
 	"context"
+	"slices"
 	"testing"
 
+	"github.com/kpumuk/thrift-weaver/internal/lexer"
 	"github.com/kpumuk/thrift-weaver/internal/syntax"
 	"github.com/kpumuk/thrift-weaver/internal/testutil"
 	"github.com/kpumuk/thrift-weaver/internal/text"
@@ -24,8 +27,18 @@ func FuzzDocumentAndRange(f *testing.F) {
 		}
 		defer tree.Close()
 
-		_, err = Document(context.Background(), tree, Options{})
-		if err != nil && !IsErrUnsafeToFormat(err) {
+		res, err := Document(context.Background(), tree, Options{})
+		switch {
+		case err == nil:
+			assertSameTokens(t, "Document", src, res.Output)
+			again, err := Source(context.Background(), res.Output, "fuzz.thrift", Options{})
+			if err != nil {
+				t.Fatalf("formatting Document output again: %v\ninput:  %q\noutput: %q", err, src, res.Output)
+			}
+			if !bytes.Equal(again.Output, res.Output) {
+				t.Fatalf("Document is not idempotent\ninput:  %q\nfirst:  %q\nsecond: %q", src, res.Output, again.Output)
+			}
+		case !IsErrUnsafeToFormat(err):
 			t.Fatalf("Document unexpected error: %v", err)
 		}
 
@@ -33,11 +46,42 @@ func FuzzDocumentAndRange(f *testing.F) {
 			return
 		}
 		r := fuzzSpan(src)
-		_, err = Range(context.Background(), tree, r, Options{})
-		if err != nil && !IsErrUnsafeToFormat(err) {
+		rangeRes, err := Range(context.Background(), tree, r, Options{})
+		switch {
+		case err == nil:
+			if len(rangeRes.Edits) > 1 {
+				t.Fatalf("Range returned %d edits, want at most 1", len(rangeRes.Edits))
+			}
+			for _, e := range rangeRes.Edits {
+				assertSameTokens(t, "Range", src, slices.Concat(src[:e.Span.Start], e.NewText, src[e.Span.End:]))
+			}
+		case !IsErrUnsafeToFormat(err):
 			t.Fatalf("Range unexpected error: %v", err)
 		}
 	})
+}
+
+// assertSameTokens checks that formatting kept every token the user wrote, in
+// order and with the same bytes. Commas and semicolons are skipped because the
+// formatter normalizes member separators on valid input.
+func assertSameTokens(t *testing.T, op string, src, out []byte) {
+	t.Helper()
+
+	want, got := nonSeparatorTokens(src), nonSeparatorTokens(out)
+	if !slices.Equal(want, got) {
+		t.Fatalf("%s changed the token sequence\ninput:  %q\noutput: %q\ninput tokens:  %q\noutput tokens: %q", op, src, out, want, got)
+	}
+}
+
+func nonSeparatorTokens(src []byte) []string {
+	tokens := lexer.Lex(src).Tokens
+	out := make([]string, 0, len(tokens))
+	for _, tok := range tokens {
+		if tok.Kind != lexer.TokenComma && tok.Kind != lexer.TokenSemi && tok.Kind != lexer.TokenEOF {
+			out = append(out, string(tok.Bytes(src)))
+		}
+	}
+	return out
 }
 
 func addFormatSeeds(f *testing.F) {
@@ -53,6 +97,10 @@ func addFormatSeeds(f *testing.F) {
 		[]byte("struct T {\n  1: string a\n\n# comment\n  2: string b\n}\n"),
 		{0xff, 0xfe, 0xfd},                  // invalid UTF-8 -> unsafe refusal expected
 		[]byte("\xEF\xBB\xBFstruct S {}\n"), // UTF-8 BOM at file start
+		// Syntax errors that formatting used to rewrite into other tokens (AUDIT-010).
+		[]byte("struct User {\n  1: required i64 id,\n  2: optional string name,\n\nenum Role {\n  ADMIN = 1,\n  GUEST = 2,\n}\n"),
+		[]byte("const i32 X = 1 / / 2\nconst i32 Y = 3\n"),
+		[]byte("const double X = 1 . 5\n"),
 	} {
 		f.Add(s)
 	}

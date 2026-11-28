@@ -210,7 +210,7 @@ Managed install is on by default. If it fails and `thrift.server.path` is set, t
 
 - Formatter defaults: line width `100`, indent `2` spaces, max blank lines `2`.
 - Mixed newline files are normalized to the main style (`LF` or `CRLF`) with an info message.
-- Invalid UTF-8 input is refused for formatting.
+- Files with syntax errors or invalid UTF-8 are refused for formatting.
 
 ## Contributing
 

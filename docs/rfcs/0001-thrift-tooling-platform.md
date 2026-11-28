@@ -620,7 +620,7 @@ func Source(ctx context.Context, src []byte, uri string, opts Options) (Result, 
 
 Behavior:
 
-- `Document` may refuse to format if parse errors exceed a safety threshold (configurable policy).
+- `Document` and `Range` refuse to format a tree that has any lexer or parser syntax error (see "Minimum v1 threshold policy").
 - `Range` widens to the nearest format-safe ancestor (declaration/block/list node).
 - Both functions are deterministic and idempotent given the same tree/options.
 
@@ -950,7 +950,7 @@ Input/output conflict rules (normative):
 
 ### CLI
 
-- By default, refuse formatting if syntax tree is too broken to ensure safe output
+- Refuse formatting if the file has any syntax error (see "Minimum v1 threshold policy")
 - Emit syntax diagnostics to stderr
 - Return exit code `2`
 
@@ -964,17 +964,20 @@ Input/output conflict rules (normative):
 
 ### Safety Threshold for Formatting
 
-Formatter may refuse when:
+Formatter refuses when:
 
-- unterminated block/string causes tokenization desync
-- root tree is mostly recovery/error nodes
+- the lexer or parser reports any syntax error (including unterminated block/string)
 - selected range cannot be widened to a format-safe ancestor
 
-Exact thresholds should be documented in `docs/formatting-style.md` and covered by tests.
+Exact thresholds are defined below and covered by tests.
 
 Minimum v1 threshold policy (to avoid implementation ambiguity):
 
-- full-document formatting is allowed if lexer reaches EOF and root parse tree exists, even with recoverable parse diagnostics, unless unterminated string/block comment prevents reliable tokenization
+- full-document and range formatting refuse (`ErrUnsafeToFormat`) any file with a syntax error: a lexer error token, a parser `ERROR` or `MISSING` node, or any other lexer/parser diagnostic of error severity, recoverable or not
+  - rationale: applying separator and spacing rules to recovery nodes inserts tokens the user never typed, merges tokens into other tokens, or turns code into comments
+  - range formatting refuses even when the selected range itself is valid, because the whole file must be free of syntax errors
+  - formatter policy diagnostics (for example mixed newlines) and lexer/parser warnings do not cause refusal
+  - valid Thrift that the grammar rejects is refused; the fix belongs in the grammar, not in this threshold
 - range formatting requires a format-safe ancestor with fully bounded token coverage
 - if refusal occurs, diagnostics must indicate the blocking region when possible
 
@@ -1207,6 +1210,7 @@ Acceptance criteria:
    - Resolved for v1: keep implementation packages internal until post-beta; no public/stable Go library API commitment in v1.
 5. Invalid-code formatting policy in editors:
    - Resolved for v1: fail closed (no edits + explicit error) unless formatting is provably safe.
+   - Refined for v1: any lexer or parser syntax error in the file makes formatting unsafe; formatting that preserves tokens across recovery nodes is not attempted.
 6. Release orchestration:
    - Resolved for v1: use release PR automation driven by Conventional Commit-style PR titles, then publish from the created `vX.Y.Z` tag.
 7. VS Code changelog ownership:
