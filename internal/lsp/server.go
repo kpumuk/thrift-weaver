@@ -1569,7 +1569,7 @@ func workspaceRootsFromFolders(folders []WorkspaceFolder) ([]string, error) {
 	roots := make([]string, 0, len(folders))
 	seen := make(map[string]struct{}, len(folders))
 	for _, folder := range folders {
-		root, err := documentRootFromURI(folder.URI)
+		root, err := filePathFromDocumentURI(folder.URI)
 		if err != nil {
 			return nil, err
 		}
