@@ -221,8 +221,10 @@ func workspaceViewForInput(ctx context.Context, src []byte, uri string, opts cli
 	})
 	defer manager.Close()
 
-	if err := manager.RescanWorkspace(ctx); err != nil {
-		return nil, err
+	if opts.crossFile == crossFileWorkspace {
+		if err := manager.RescanWorkspace(ctx); err != nil {
+			return nil, err
+		}
 	}
 	if err := manager.UpsertOpenDocument(ctx, index.DocumentInput{
 		URI:        uri,
@@ -231,6 +233,13 @@ func workspaceViewForInput(ctx context.Context, src []byte, uri string, opts cli
 		Source:     src,
 	}); err != nil {
 		return nil, err
+	}
+	if opts.crossFile == crossFileTransitive {
+		// Load only the target's include closure, bypassing .gitignore and
+		// ignoring unrelated files under the roots (RFC 0003).
+		if err := manager.RefreshOpenDocumentClosureWithReason(ctx, index.RebuildReasonOpen); err != nil {
+			return nil, err
+		}
 	}
 
 	snapshot, ok := manager.Snapshot()
