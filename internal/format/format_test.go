@@ -3,6 +3,7 @@ package format
 import (
 	"bytes"
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/kpumuk/thrift-weaver/internal/syntax"
@@ -131,16 +132,61 @@ func TestSourceRefusesUnsafeSyntaxAndReturnsDiagnostics(t *testing.T) {
 	}
 }
 
-func TestSourceAllowsRecoverableParserDiagnostics(t *testing.T) {
+func TestDocumentAndRangeRefuseFilesWithSyntaxErrors(t *testing.T) {
 	t.Parallel()
 
-	res, err := Source(context.Background(), []byte("struct X {"), "test.thrift", Options{})
-	if err != nil {
-		t.Fatalf("Source should allow recoverable parser diagnostics, got error: %v", err)
+	// Before refusal, each of these formatted with exit 0 into code the user
+	// never wrote: an inserted comma, "/ / 2" turned into a comment, and
+	// "1 . 5" merged into one float literal.
+	for name, src := range map[string]string{
+		"missing_closing_brace": "struct User {\n  1: required i64 id,\n  2: optional string name,\n\nenum Role {\n  ADMIN = 1,\n  GUEST = 2,\n}\n",
+		"spaced_slashes":        "const i32 X = 1 / / 2\nconst i32 Y = 3\n",
+		"spaced_float":          "const double X = 1 . 5\n",
+		"unclosed_struct":       "struct X {",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			tree, err := syntax.Parse(context.Background(), []byte(src), syntax.ParseOptions{URI: "test.thrift"})
+			if err != nil {
+				t.Fatalf("Parse: %v", err)
+			}
+			defer tree.Close()
+
+			res, err := Document(context.Background(), tree, Options{})
+			assertSyntaxRefusal(t, "Document", err, res.Diagnostics)
+			if res.Output != nil {
+				t.Fatalf("Document output = %q, want none", res.Output)
+			}
+
+			// The last line is valid on its own; the refusal covers the whole file.
+			lastLine := strings.LastIndex(strings.TrimSuffix(src, "\n"), "\n") + 1
+			r := text.Span{Start: text.ByteOffset(lastLine), End: text.ByteOffset(len(src))}
+			rangeRes, err := Range(context.Background(), tree, r, Options{})
+			assertSyntaxRefusal(t, "Range", err, rangeRes.Diagnostics)
+			if len(rangeRes.Edits) != 0 {
+				t.Fatalf("Range edits = %+v, want none", rangeRes.Edits)
+			}
+		})
 	}
-	if len(res.Diagnostics) == 0 {
-		t.Fatal("expected parser diagnostics for incomplete input")
+}
+
+func assertSyntaxRefusal(t *testing.T, op string, err error, diags []syntax.Diagnostic) {
+	t.Helper()
+
+	var unsafe *ErrUnsafeToFormat
+	if !AsUnsafeToFormat(err, &unsafe) {
+		t.Fatalf("%s error = %v, want ErrUnsafeToFormat", op, err)
 	}
+	if unsafe.Reason != UnsafeReasonSyntaxErrors {
+		t.Fatalf("%s unsafe reason = %q, want %q", op, unsafe.Reason, UnsafeReasonSyntaxErrors)
+	}
+	for _, d := range diags {
+		if d.Source == "parser" && d.Severity == syntax.SeverityError {
+			return
+		}
+	}
+	t.Fatalf("%s diagnostics = %+v, want a parser error", op, diags)
 }
 
 func TestRangeReturnsNoEditsForSafeInputTrackA(t *testing.T) {

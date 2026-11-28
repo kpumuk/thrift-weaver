@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Renaming a symbol that is used in files that are not open no longer fails with "Unknown workspace edit change received".
 - Files that start with a UTF-8 byte order mark no longer report an unsupported character at 1:1, and formatting keeps the single BOM instead of adding another BOM and a space each time.
 - `thriftls` now indexes each workspace folder itself instead of its parent directory, so workspace symbols and rename edits no longer reach sibling projects, and removing one of two sibling folders no longer closes the workspace.
+- Formatting (including format on save and Format Selection) no longer rewrites a file that has syntax errors, which could insert commas, join separate tokens, or turn code into a comment; it now leaves the file unchanged and shows a "Request textDocument/formatting failed" error until the syntax errors are fixed.
 
 ### Security
 
