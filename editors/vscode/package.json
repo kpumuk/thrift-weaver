@@ -102,6 +102,18 @@
           "minimum": 0,
           "markdownDescription": "Maximum number of parallel workers used by `thriftls` for workspace indexing. Set to `0` to use the server default."
         },
+        "thrift.workspace.maxFiles": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "markdownDescription": "Maximum number of `.thrift` files `thriftls` indexes in the workspace (skipped entries count too). Set to `0` to use the server default of 10,000. Raise it when the log reports `workspace file limit reached` and rename is refused; larger workspaces use more memory and take longer to index."
+        },
+        "thrift.workspace.maxFileSizeMiB": {
+          "type": "number",
+          "default": 0,
+          "minimum": 0,
+          "markdownDescription": "Maximum size, in MiB, of a `.thrift` file `thriftls` indexes during workspace discovery. Set to `0` to use the server default of 2 MiB. Raise it when the log reports `file exceeds size limit` for a file you need, such as a large generated file."
+        },
         "thrift.format.lineWidth": {
           "type": "number",
           "default": 100,

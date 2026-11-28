@@ -542,8 +542,9 @@ Refactor behavior:
 - rename must fail when any affected declaration or reference site is tainted or ambiguous
 - rename must fail closed when `newName` does not lex as a standalone Thrift identifier, is a reserved keyword, contains qualification separators, or would make any rewritten binding ambiguous under the post-rename snapshot
 - `definition` may succeed as soon as the queried binding is exact inside the loaded graph
-- `references` must return `ErrWorkspaceIncomplete` rather than partial results when reverse-dependency coverage is not yet discovery-complete or the snapshot has a coverage gap
-- the `ErrWorkspaceIncomplete` error for `references` and `rename` names its cause: the error of the last failed scan, or the skipped coverage-gap files
+- `references` must return `ErrWorkspaceIncomplete` rather than partial results when reverse-dependency coverage is not yet discovery-complete
+- once discovery is complete, `references` answers best-effort over the indexed files even when the snapshot has a coverage gap; it is read-only navigation, and the skipped files are already reported (see Discovery behavior for bad entries), while `rename` stays blocked because a missed site would leave broken code
+- the `ErrWorkspaceIncomplete` error for `references` and `rename` names its cause: the error of the last failed scan, or, for `rename`, the skipped coverage-gap files
 - `workspace/symbol` may return best-effort matches over the currently loaded graph and reports completeness through `QueryMeta.DiscoveryComplete`
 
 This policy avoids incorrect edits while still giving useful navigation and diagnostics during incomplete editing.
@@ -716,7 +717,8 @@ Protocol rules:
 - `textDocument/references` and `textDocument/rename` may return `RequestFailed` with an explicit "workspace discovery incomplete" reason until exact coverage is available
 - `workspace/symbol` searches the currently loaded graph and may widen results as opportunistic discovery progresses
 - stale, incomplete, or blocked rename operations return `RequestFailed` with a concrete reason
-- `textDocument/references` and `textDocument/rename` failures for incomplete coverage name the failed scan's error or the skipped files in the `RequestFailed` message
+- `textDocument/references` and `textDocument/rename` failures for incomplete coverage name the failed scan's error, and `textDocument/rename` failures name the skipped coverage-gap files, in the `RequestFailed` message
+- `thriftls` accepts `--workspace-max-files` and `--workspace-max-file-bytes` to set `MaxFiles` and `MaxFileBytes`; `0` keeps the default, and editor clients may surface them as settings
 - `workspace/didChangeWatchedFiles` events refresh affected loaded URIs without triggering whole-workspace discovery by default
 - workspace-wide discovery may use a bounded parse worker pool; each worker owns one reusable parser instance and parses files sequentially within that worker
 - `thriftls` may expose the workspace parse worker count as startup configuration; editor clients may surface that as a first-class setting
@@ -728,6 +730,7 @@ Protocol rules:
 - `--workspace-root PATH` (repeatable)
 - `--include-dir PATH` (repeatable)
 - `--cross-file off|transitive|workspace`
+- `--workspace-max-files N` and `--workspace-max-file-bytes N` set `MaxFiles` and `MaxFileBytes` for `workspace` discovery; `0` keeps the default
 
 Default behavior:
 
@@ -769,6 +772,7 @@ Worker-pool policy:
 - no network access is permitted for include resolution
 - symlink escapes outside allowed roots are rejected
 - `MaxFiles` and `MaxFileBytes` defaults are required to cap resource use; exceeding either skips the affected files as coverage gaps instead of failing discovery (see Failure and Partial-State Policy)
+- users may raise or lower both caps through `thriftls` and `thriftlint` flags; the defaults stay in place for everyone who does not, and a raised cap is the user's explicit choice to spend more memory and time
 - opportunistic discovery ignores `.git`, `.hg`, `.svn`, `.idea`, `.vscode`, and paths ignored by recursive `.gitignore` rules
 - direct loads for open documents and explicitly resolved include targets bypass `.gitignore`
 

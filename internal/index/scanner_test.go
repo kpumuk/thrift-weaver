@@ -107,8 +107,8 @@ func TestScanWorkspaceRespectsRecursiveGitIgnore(t *testing.T) {
 
 // TestRescanWorkspaceSkipsBadEntries checks that one bad entry no longer
 // stops discovery: the rest of the workspace is indexed and queryable, the
-// entry is reported, and references and rename stay exact by refusing to
-// answer when the skipped entry may hold references.
+// entry is reported, references answer over the indexed files, and rename
+// refuses when the skipped entry may hold references.
 func TestRescanWorkspaceSkipsBadEntries(t *testing.T) {
 	t.Parallel()
 
@@ -398,18 +398,16 @@ func TestRescanWorkspaceSkipsBadEntries(t *testing.T) {
 			declPos := mustUTF16PositionForSubstring(t, []byte(sharedSrc), "User {")
 			refs, _, refsErr := m.References(context.Background(), sharedDocQuery, declPos, true)
 			rename, _, renameErr := m.Rename(context.Background(), sharedDocQuery, declPos, "Person")
-			if tt.code == DiagnosticDiscoveryCoverageGap {
-				// The skipped entry may reference User, so neither query may
-				// answer from what was indexed; both name the skipped entry.
-				for name, err := range map[string]error{"References": refsErr, "Rename": renameErr} {
-					if !errors.Is(err, ErrWorkspaceIncomplete) || !strings.Contains(err.Error(), tt.reason) {
-						t.Fatalf("%s error=%v, want %v naming %q", name, err, ErrWorkspaceIncomplete, tt.reason)
-					}
-				}
-				return
-			}
 			if refsErr != nil || len(refs) != 2 || refs[0].URI != mainDoc.URI || refs[1].URI != sharedDoc.URI {
 				t.Fatalf("References=%v err=%v, want main.thrift and shared.thrift", refs, refsErr)
+			}
+			if tt.code == DiagnosticDiscoveryCoverageGap {
+				// The skipped entry may reference User, so a rename planned
+				// from what was indexed could leave it broken.
+				if !errors.Is(renameErr, ErrWorkspaceIncomplete) || !strings.Contains(renameErr.Error(), tt.reason) {
+					t.Fatalf("Rename error=%v, want %v naming %q", renameErr, ErrWorkspaceIncomplete, tt.reason)
+				}
+				return
 			}
 			if renameErr != nil || rename == nil || len(rename.Documents) != 2 {
 				t.Fatalf("Rename=%+v err=%v, want edits in main.thrift and shared.thrift", rename, renameErr)

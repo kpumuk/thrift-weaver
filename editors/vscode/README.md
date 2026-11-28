@@ -88,6 +88,9 @@ Main settings:
   "thrift.server.args": [],
   // Parallel workers for workspace indexing (0 = server default)
   "thrift.workspace.indexWorkers": 0,
+  // Workspace indexing limits (0 = server defaults of 10,000 files and 2 MiB per file)
+  "thrift.workspace.maxFiles": 0,
+  "thrift.workspace.maxFileSizeMiB": 0,
   // Preferred line width for formatting
   "thrift.format.lineWidth": 100,
   // LSP trace level

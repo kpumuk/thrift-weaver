@@ -58,7 +58,9 @@ func (m *Manager) References(ctx context.Context, doc QueryDocument, pos text.UT
 	if symbol == nil {
 		return []Location{}, qctx.meta, nil
 	}
-	if err := m.exactCoverageError(qctx.snapshot); err != nil {
+	// Discovery must have finished, but files it skipped do not block this
+	// read-only query: the answer covers every indexed file.
+	if err := m.discoveryError(qctx.snapshot); err != nil {
 		return nil, qctx.meta, err
 	}
 
@@ -81,18 +83,23 @@ func (m *Manager) References(ctx context.Context, doc QueryDocument, pos text.UT
 // maxCoverageGapsInError caps how many skipped files an error names.
 const maxCoverageGapsInError = 3
 
-// exactCoverageError returns nil when snapshot covers every workspace file,
-// as references and rename require. Otherwise it returns an error wrapping
-// ErrWorkspaceIncomplete that names the cause: the failed scan, or the files
-// discovery skipped although they may hold references.
-func (m *Manager) exactCoverageError(snapshot *WorkspaceSnapshot) error {
-	if !snapshot.DiscoveryComplete {
-		if scanErr := m.scanErr.Load(); scanErr != nil {
-			return fmt.Errorf("%w: workspace scan failed: %w", ErrWorkspaceIncomplete, *scanErr)
-		}
-		return ErrWorkspaceIncomplete
+// discoveryError returns nil once discovery has finished for snapshot, as
+// references require. Otherwise it returns an error wrapping
+// ErrWorkspaceIncomplete that names the last failed scan, if any.
+func (m *Manager) discoveryError(snapshot *WorkspaceSnapshot) error {
+	if snapshot.DiscoveryComplete {
+		return nil
 	}
+	if scanErr := m.scanErr.Load(); scanErr != nil {
+		return fmt.Errorf("%w: workspace scan failed: %w", ErrWorkspaceIncomplete, *scanErr)
+	}
+	return ErrWorkspaceIncomplete
+}
 
+// coverageGapError returns an error wrapping ErrWorkspaceIncomplete that names
+// the files discovery skipped although they may hold references, or nil when
+// there are none. Rename needs every reference, so it refuses on a gap.
+func coverageGapError(snapshot *WorkspaceSnapshot) error {
 	var gaps []string
 	total := 0
 	for _, issue := range snapshot.SnapshotIssues {
@@ -192,7 +199,10 @@ func (m *Manager) Rename(ctx context.Context, doc QueryDocument, pos text.UTF16P
 		m.observeRenameBlockers(blockers)
 		return &RenameResult{Placeholder: placeholder, Blockers: blockers}, qctx.meta, ErrRenameBlocked
 	}
-	if err := m.exactCoverageError(qctx.snapshot); err != nil {
+	if err := m.discoveryError(qctx.snapshot); err != nil {
+		return &RenameResult{Placeholder: placeholder}, qctx.meta, err
+	}
+	if err := coverageGapError(qctx.snapshot); err != nil {
 		return &RenameResult{Placeholder: placeholder}, qctx.meta, err
 	}
 

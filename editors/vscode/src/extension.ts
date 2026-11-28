@@ -19,6 +19,8 @@ type ThriftConfig = {
   serverPath: string;
   serverArgs: string[];
   workspaceIndexWorkers: number;
+  workspaceMaxFiles: number;
+  workspaceMaxFileSizeMiB: number;
   lineWidth: number;
   traceServer: TraceLevel;
   managedInstallEnabled: boolean;
@@ -131,7 +133,11 @@ async function startLanguageClient(context: vscode.ExtensionContext, reason: str
     logError(`managed install failed; using external thriftls fallback: ${resolved.path}`);
   }
 
-  const serverArgs = buildServerArgs(config.serverArgs, config.workspaceIndexWorkers);
+  const serverArgs = buildServerArgs(config.serverArgs, {
+    indexWorkers: config.workspaceIndexWorkers,
+    maxFiles: config.workspaceMaxFiles,
+    maxFileSizeMiB: config.workspaceMaxFileSizeMiB,
+  });
   const serverOptions: ServerOptions = {
     command: resolved.path,
     args: serverArgs,
@@ -202,6 +208,8 @@ function readThriftConfig(): ThriftConfig {
   const pathValue = cfg.get<string>('server.path', '').trim();
   const argsValue = cfg.get<unknown[]>('server.args', []);
   const workspaceIndexWorkersValue = cfg.get<number>('workspace.indexWorkers', 0);
+  const workspaceMaxFilesValue = cfg.get<number>('workspace.maxFiles', 0);
+  const workspaceMaxFileSizeMiBValue = cfg.get<number>('workspace.maxFileSizeMiB', 0);
   const lineWidthValue = cfg.get<number>('format.lineWidth', 100);
   const traceValue = cfg.get<string>('trace.server', 'off');
   const managedInstallEnabled = cfg.get<boolean>('managedInstall.enabled', true);
@@ -214,10 +222,10 @@ function readThriftConfig(): ThriftConfig {
   const serverArgs = Array.isArray(argsValue)
     ? argsValue.filter((v): v is string => typeof v === 'string')
     : [];
-  const workspaceIndexWorkers =
-    Number.isFinite(workspaceIndexWorkersValue) && workspaceIndexWorkersValue >= 0
-      ? Math.trunc(workspaceIndexWorkersValue)
-      : 0;
+  const nonNegative = (value: number): number => (Number.isFinite(value) && value >= 0 ? value : 0);
+  const workspaceIndexWorkers = Math.trunc(nonNegative(workspaceIndexWorkersValue));
+  const workspaceMaxFiles = Math.trunc(nonNegative(workspaceMaxFilesValue));
+  const workspaceMaxFileSizeMiB = nonNegative(workspaceMaxFileSizeMiBValue);
   const lineWidth = Number.isFinite(lineWidthValue) && lineWidthValue > 0 ? Math.trunc(lineWidthValue) : 100;
   const traceServer = traceValue === 'messages' || traceValue === 'verbose' ? traceValue : 'off';
 
@@ -225,6 +233,8 @@ function readThriftConfig(): ThriftConfig {
     serverPath: pathValue,
     serverArgs,
     workspaceIndexWorkers,
+    workspaceMaxFiles,
+    workspaceMaxFileSizeMiB,
     lineWidth,
     traceServer,
     managedInstallEnabled,

@@ -40,6 +40,10 @@ type cliOptions struct {
 	crossFile      string
 	workspaceRoots []string
 	includeDirs    []string
+	// maxFiles and maxFileBytes cap --cross-file workspace discovery;
+	// 0 keeps the index defaults.
+	maxFiles     int
+	maxFileBytes int64
 }
 
 type diagnosticJSON struct {
@@ -104,6 +108,8 @@ func parseArgs(args []string) (cliOptions, string, error) {
 	fs.StringVar(&opts.crossFile, "cross-file", "", "cross-file analysis mode: off|transitive|workspace")
 	fs.Var((*multiStringFlag)(&opts.workspaceRoots), "workspace-root", "workspace root used for cross-file analysis (repeatable)")
 	fs.Var((*multiStringFlag)(&opts.includeDirs), "include-dir", "include directory used for cross-file analysis (repeatable)")
+	fs.IntVar(&opts.maxFiles, "workspace-max-files", 0, "maximum number of .thrift files --cross-file workspace indexes (0 = default 10000)")
+	fs.Int64Var(&opts.maxFileBytes, "workspace-max-file-bytes", 0, "maximum size in bytes of a .thrift file --cross-file workspace indexes (0 = default 2 MiB)")
 
 	usage := cliUsage(fs)
 	if err := fs.Parse(args); err != nil {
@@ -118,6 +124,12 @@ func parseArgs(args []string) (cliOptions, string, error) {
 	}
 	if !isSupportedCrossFileMode(opts.crossFile) {
 		return cliOptions{}, usage, errors.New("--cross-file must be one of: off, transitive, workspace")
+	}
+	if opts.maxFiles < 0 {
+		return cliOptions{}, usage, errors.New("--workspace-max-files must be >= 0")
+	}
+	if opts.maxFileBytes < 0 {
+		return cliOptions{}, usage, errors.New("--workspace-max-file-bytes must be >= 0")
 	}
 
 	rest := fs.Args()
@@ -224,6 +236,8 @@ func workspaceViewForInput(ctx context.Context, src []byte, uri string, opts cli
 	manager := index.NewManager(index.Options{
 		WorkspaceRoots: roots,
 		IncludeDirs:    opts.includeDirs,
+		MaxFiles:       opts.maxFiles,
+		MaxFileBytes:   opts.maxFileBytes,
 	})
 	defer manager.Close()
 

@@ -13,6 +13,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- `thrift.workspace.maxFiles` and `thrift.workspace.maxFileSizeMiB` raise or lower the workspace indexing limits (10,000 files and 2 MiB per file by default) for workspaces that need more.
+
 ### Fixed
 
 - Managed install no longer downloads `thriftls` again on every start, restart, or `thrift.*` setting change when the manifest still points at the installed version; it only checks the manifest.
@@ -23,7 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Files that start with a UTF-8 byte order mark no longer report an unsupported character at 1:1, and formatting keeps the single BOM instead of adding another BOM and a space each time.
 - `thriftls` now indexes each workspace folder itself instead of its parent directory, so workspace symbols and rename edits no longer reach sibling projects, and removing one of two sibling folders no longer closes the workspace.
 - Formatting (including format on save and Format Selection) no longer rewrites a file that has syntax errors, which could insert commas, join separate tokens, or turn code into a comment; it now leaves the file unchanged and shows a "Request textDocument/formatting failed" error until the syntax errors are fixed.
-- One bad entry in the workspace, such as a `.thrift` file over 2 MiB or a dangling symlink, no longer stops workspace discovery and leaves find references and rename failing with "workspace discovery incomplete"; `thriftls` skips the entry, logs why, and names it in the error when a skipped file could hold references.
+- One bad entry in the workspace, such as a `.thrift` file over 2 MiB or a dangling symlink, no longer stops workspace discovery and leaves find references and rename failing with "workspace discovery incomplete"; `thriftls` skips the entry and logs why, find references answers over the indexed files, and rename is refused with an error naming the entry when a skipped file could hold references.
 
 ### Security
 

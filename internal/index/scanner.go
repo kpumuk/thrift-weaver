@@ -160,7 +160,7 @@ func (s *workspaceScan) budgetSpent() bool {
 func (s *workspaceScan) stopAt(path string) {
 	s.limitReached = true
 	s.result.issues = append(s.result.issues, discoveryIssue(path, DiagnosticDiscoveryCoverageGap,
-		fmt.Sprintf("workspace file limit reached (maxFiles=%d, counting skipped entries); this and any later entries are not indexed", s.maxFiles)))
+		fmt.Sprintf("workspace file limit reached (maxFiles=%d, counting skipped entries); this and any later entries are not indexed, raise the workspace file limit to index them", s.maxFiles)))
 }
 
 func discoveryIssue(path, code, reason string) IndexDiagnostic {
@@ -314,7 +314,7 @@ func (s *workspaceScan) walkFile(path string, d os.DirEntry) error {
 		return nil
 	}
 	if s.maxFileBytes > 0 && info.Size() > s.maxFileBytes {
-		s.coverageGap(path, fmt.Sprintf("file exceeds size limit (%d > %d bytes)", info.Size(), s.maxFileBytes))
+		s.coverageGap(path, fmt.Sprintf("file exceeds size limit (%d > %d bytes), raise the workspace file size limit to index it", info.Size(), s.maxFileBytes))
 		return nil
 	}
 	if _, ok := s.seen[key]; ok {

@@ -27,6 +27,8 @@ type Server struct {
 	lint  *lint.Runner
 
 	workspaceIndexWorkers int
+	workspaceMaxFiles     int
+	workspaceMaxFileBytes int64
 
 	mu            sync.Mutex
 	shutdown      bool
@@ -94,6 +96,10 @@ const defaultLintDebounce = 150 * time.Millisecond
 // Options configures process-wide LSP server behavior.
 type Options struct {
 	WorkspaceIndexWorkers int
+	// WorkspaceMaxFiles and WorkspaceMaxFileBytes cap workspace discovery;
+	// 0 keeps the index defaults.
+	WorkspaceMaxFiles     int
+	WorkspaceMaxFileBytes int64
 }
 
 // NewServer creates a new LSP server instance.
@@ -107,6 +113,8 @@ func NewServerWithOptions(opts Options) *Server {
 		store:                 NewSnapshotStore(),
 		lint:                  lint.NewDefaultRunner(),
 		workspaceIndexWorkers: opts.WorkspaceIndexWorkers,
+		workspaceMaxFiles:     opts.WorkspaceMaxFiles,
+		workspaceMaxFileBytes: opts.WorkspaceMaxFileBytes,
 		requestCancels:        make(map[string]context.CancelFunc),
 		pendingCancelled:      make(map[string]struct{}),
 		lintDebounce:          defaultLintDebounce,
@@ -659,6 +667,8 @@ func (s *Server) configureWorkspaceManager(ctx context.Context, roots []string) 
 	manager := index.NewManager(index.Options{
 		WorkspaceRoots: roots,
 		ParseWorkers:   s.workspaceIndexWorkers,
+		MaxFiles:       s.workspaceMaxFiles,
+		MaxFileBytes:   s.workspaceMaxFileBytes,
 		Hooks:          s.workspaceIndexHooks(),
 	})
 	keepManager := false
