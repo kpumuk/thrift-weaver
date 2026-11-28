@@ -109,6 +109,75 @@ func TestRunPathDefaultsToCrossFileTransitive(t *testing.T) {
 	}
 }
 
+func TestRunPathCrossFileResolvesIncludes(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		args    []string
+		include string
+		setup   func(t *testing.T, root string)
+	}{
+		{
+			name:    "sibling include",
+			include: "types.thrift",
+		},
+		{
+			name:    "git-ignored include",
+			include: "gen/types.thrift",
+			setup: func(t *testing.T, root string) {
+				t.Helper()
+				writeTestFile(t, filepath.Join(root, ".gitignore"), "gen/\n")
+			},
+		},
+		{
+			name:    "broken unrelated neighbour",
+			include: "types.thrift",
+			setup: func(t *testing.T, root string) {
+				t.Helper()
+				if err := os.Symlink(filepath.Join(root, "missing-target.thrift"), filepath.Join(root, "dangling.thrift")); err != nil {
+					t.Fatalf("Symlink: %v", err)
+				}
+			},
+		},
+		{
+			name:    "workspace mode",
+			args:    []string{"--cross-file", "workspace"},
+			include: "types.thrift",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			if tt.setup != nil {
+				tt.setup(t, root)
+			}
+			writeTestFile(t, filepath.Join(root, filepath.FromSlash(tt.include)), "struct User {\n  1: string name,\n}\n")
+			path := filepath.Join(root, "main.thrift")
+			writeTestFile(t, path, "include \""+tt.include+"\"\n\nstruct Holder {\n  1: types.User user,\n}\n")
+
+			var out, errb bytes.Buffer
+			code := run(context.Background(), strings.NewReader(""), &out, &errb, append(tt.args, path))
+			if code != exitOK {
+				t.Fatalf("exit code = %d, want %d; stderr=%q", code, exitOK, errb.String())
+			}
+		})
+	}
+}
+
+func writeTestFile(t *testing.T, path, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+		t.Fatalf("MkdirAll: %v", err)
+	}
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+}
+
 func TestRunStdinDefaultsToCrossFileOff(t *testing.T) {
 	t.Parallel()
 
