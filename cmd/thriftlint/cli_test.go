@@ -117,6 +117,8 @@ func TestRunPathCrossFileResolvesIncludes(t *testing.T) {
 		args    []string
 		include string
 		setup   func(t *testing.T, root string)
+		// wantStderr is a warning that must name the skipped entry.
+		wantStderr string
 	}{
 		{
 			name:    "sibling include",
@@ -145,6 +147,28 @@ func TestRunPathCrossFileResolvesIncludes(t *testing.T) {
 			args:    []string{"--cross-file", "workspace"},
 			include: "types.thrift",
 		},
+		{
+			name:    "workspace mode skips dangling symlink",
+			args:    []string{"--cross-file", "workspace"},
+			include: "types.thrift",
+			setup: func(t *testing.T, root string) {
+				t.Helper()
+				if err := os.Symlink(filepath.Join(root, "missing-target.thrift"), filepath.Join(root, "dangling.thrift")); err != nil {
+					t.Fatalf("Symlink: %v", err)
+				}
+			},
+			wantStderr: "dangling.thrift: symlink target does not exist",
+		},
+		{
+			name:    "workspace mode skips oversized file",
+			args:    []string{"--cross-file", "workspace"},
+			include: "types.thrift",
+			setup: func(t *testing.T, root string) {
+				t.Helper()
+				writeTestFile(t, filepath.Join(root, "big.thrift"), strings.Repeat(" ", 2800000))
+			},
+			wantStderr: "big.thrift: file exceeds size limit (2800000 > 2097152 bytes)",
+		},
 	}
 
 	for _, tt := range tests {
@@ -163,6 +187,14 @@ func TestRunPathCrossFileResolvesIncludes(t *testing.T) {
 			code := run(context.Background(), strings.NewReader(""), &out, &errb, append(tt.args, path))
 			if code != exitOK {
 				t.Fatalf("exit code = %d, want %d; stderr=%q", code, exitOK, errb.String())
+			}
+			// Discovery reports paths under the resolved root (macOS /var is a symlink).
+			resolvedRoot, err := filepath.EvalSymlinks(root)
+			if err != nil {
+				t.Fatalf("EvalSymlinks: %v", err)
+			}
+			if tt.wantStderr != "" && !strings.Contains(errb.String(), "thriftlint: warning: workspace discovery skipped "+filepath.Join(resolvedRoot, tt.wantStderr)) {
+				t.Fatalf("stderr=%q, want a warning containing %q", errb.String(), tt.wantStderr)
 			}
 		})
 	}

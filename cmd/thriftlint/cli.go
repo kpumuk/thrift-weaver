@@ -76,7 +76,7 @@ func run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, args []
 	}
 	defer tree.Close()
 
-	diags, err := collectDiagnosticsWithWorkspace(ctx, tree, src, uri, opts)
+	diags, err := collectDiagnosticsWithWorkspace(ctx, tree, src, uri, opts, stderr)
 	if err != nil {
 		writef(stderr, "thriftlint: lint failed: %v\n", err)
 		return exitInternal
@@ -183,7 +183,7 @@ func collectDiagnostics(ctx context.Context, tree *syntax.Tree) ([]syntax.Diagno
 	return combined, nil
 }
 
-func collectDiagnosticsWithWorkspace(ctx context.Context, tree *syntax.Tree, src []byte, uri string, opts cliOptions) ([]syntax.Diagnostic, error) {
+func collectDiagnosticsWithWorkspace(ctx context.Context, tree *syntax.Tree, src []byte, uri string, opts cliOptions, stderr io.Writer) ([]syntax.Diagnostic, error) {
 	combined, err := collectDiagnostics(ctx, tree)
 	if err != nil {
 		return nil, err
@@ -192,7 +192,7 @@ func collectDiagnosticsWithWorkspace(ctx context.Context, tree *syntax.Tree, src
 		return combined, nil
 	}
 
-	workspaceDiags, err := collectWorkspaceDiagnostics(ctx, src, uri, opts)
+	workspaceDiags, err := collectWorkspaceDiagnostics(ctx, src, uri, opts, stderr)
 	if err != nil {
 		return nil, err
 	}
@@ -201,10 +201,16 @@ func collectDiagnosticsWithWorkspace(ctx context.Context, tree *syntax.Tree, src
 	return combined, nil
 }
 
-func collectWorkspaceDiagnostics(ctx context.Context, src []byte, uri string, opts cliOptions) ([]syntax.Diagnostic, error) {
+func collectWorkspaceDiagnostics(ctx context.Context, src []byte, uri string, opts cliOptions, stderr io.Writer) ([]syntax.Diagnostic, error) {
 	view, err := workspaceViewForInput(ctx, src, uri, opts)
 	if err != nil || view == nil {
 		return nil, err
+	}
+	// Workspace discovery skips entries it cannot index; say which and why.
+	for _, issue := range view.Snapshot.SnapshotIssues {
+		if issue.Code == index.DiagnosticDiscoveryCoverageGap || issue.Code == index.DiagnosticDiscoveryEntrySkipped {
+			writef(stderr, "thriftlint: warning: %s\n", issue.Message)
+		}
 	}
 	return defaultLintRunner.RunWithWorkspace(ctx, view)
 }

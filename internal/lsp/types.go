@@ -193,6 +193,18 @@ type PublishDiagnosticsParams struct {
 	Diagnostics []Diagnostic `json:"diagnostics"`
 }
 
+// LSP window/logMessage message types.
+const (
+	MessageTypeError   = 1
+	MessageTypeWarning = 2
+)
+
+// LogMessageParams is the LSP window/logMessage notification payload.
+type LogMessageParams struct {
+	Type    int    `json:"type"`
+	Message string `json:"message"`
+}
+
 // Diagnostic is a minimal LSP diagnostic payload.
 type Diagnostic struct {
 	Range    Range  `json:"range"`

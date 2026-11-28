@@ -851,7 +851,7 @@ func (s *Server) runWorkspaceDiscoveryLoop() {
 		if manager != nil {
 			reason := s.workspaceDiscoveryReasonSnapshot()
 			if s.shouldRescanWorkspace(manager, reason) {
-				_ = manager.RescanWorkspaceWithReason(context.Background(), reason)
+				s.logWorkspaceDiscoveryResult(manager, manager.RescanWorkspaceWithReason(context.Background(), reason))
 				s.scheduleWorkspaceLintPublishForAllOpenDocuments()
 			}
 		}
@@ -865,6 +865,40 @@ func (s *Server) runWorkspaceDiscoveryLoop() {
 		s.workspaceDiscoveryQueued = false
 		s.workspaceDiscoveryMu.Unlock()
 	}
+}
+
+// logWorkspaceDiscoveryResult logs a failed rescan as an error and each entry
+// a successful rescan skipped as a warning.
+func (s *Server) logWorkspaceDiscoveryResult(manager *index.Manager, err error) {
+	if err != nil {
+		_ = s.writeLogMessage(MessageTypeError, "workspace discovery failed: "+err.Error())
+		return
+	}
+	snapshot, ok := manager.Snapshot()
+	if !ok {
+		return
+	}
+	for _, issue := range snapshot.SnapshotIssues {
+		if issue.Code == index.DiagnosticDiscoveryCoverageGap || issue.Code == index.DiagnosticDiscoveryEntrySkipped {
+			_ = s.writeLogMessage(MessageTypeWarning, issue.Message)
+		}
+	}
+}
+
+func (s *Server) writeLogMessage(messageType int, message string) error {
+	body, err := json.Marshal(struct {
+		JSONRPC string           `json:"jsonrpc"`
+		Method  string           `json:"method"`
+		Params  LogMessageParams `json:"params"`
+	}{
+		JSONRPC: JSONRPCVersion,
+		Method:  "window/logMessage",
+		Params:  LogMessageParams{Type: messageType, Message: message},
+	})
+	if err != nil {
+		return err
+	}
+	return s.writeMessage(body)
 }
 
 func (s *Server) workspaceDiscoveryReasonSnapshot() index.RebuildReason {

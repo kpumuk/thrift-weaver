@@ -526,14 +526,24 @@ Diagnostics behavior:
 - cross-file diagnostics for the active document may publish as soon as its loaded include closure is available; they do not wait for opportunistic root discovery to finish
 - files ignored by `.gitignore` stay out of opportunistic discovery unless they are directly opened or explicitly reached through include resolution
 
+Discovery behavior for bad entries:
+
+- one bad entry never fails opportunistic discovery; the scan skips it, records it in `SnapshotIssues`, and still publishes a discovery-complete snapshot of everything else
+- an entry whose content may hold declarations or references is a coverage gap (`INDEX_DISCOVERY_COVERAGE_GAP`): a `.thrift` file over `MaxFileBytes` (measured on the symlink target, and never read), a file that cannot be read, a directory that cannot be listed, a `.gitignore` that cannot be read (its rules are not applied, as in git, but a negation in it could have re-included files that an inherited rule excludes), a negated `.gitignore` pattern that cannot be parsed (the parser rejects some patterns git accepts, so the dropped negation could hide a file git includes), and every entry after the `MaxFiles` cap
+- an entry that holds no indexable content is skipped without a gap (`INDEX_DISCOVERY_ENTRY_SKIPPED`): a dangling `*.thrift` symlink, a symlink that resolves outside the allowed roots (never indexed), and a positive `.gitignore` pattern that cannot be parsed, such as one with an unbalanced bracket (the pattern matches nothing, as in git, so at worst extra files are indexed; the file's other rules still apply)
+- indexed files and recorded issues both count toward `MaxFiles`; when the count reaches it at the next `.thrift` file or issue, discovery stops walking all roots, keeps the files indexed so far in walk order, and records one coverage gap naming the first entry left out, so the cap bounds the `.thrift` files parsed and the issues recorded
+- the scan still fails as a whole only for errors that are not about one entry: cancellation, and a configured root or include directory that exists but cannot be stat'd
+- `thriftlint --cross-file workspace` prints each skipped entry as a warning on stderr; `thriftls` logs each skipped entry as a `window/logMessage` warning and a failed scan as an error
+
 Refactor behavior:
 
 - `prepareRename` requires an exact declaration binding but does not require opportunistic discovery to be complete
-- `rename` requires an exact declaration binding plus discovery-complete coverage for the in-scope workspace set
+- `rename` requires an exact declaration binding plus discovery-complete coverage for the in-scope workspace set; a coverage gap counts as incomplete coverage, because the skipped file could reference the target
 - rename must fail when any affected declaration or reference site is tainted or ambiguous
 - rename must fail closed when `newName` does not lex as a standalone Thrift identifier, is a reserved keyword, contains qualification separators, or would make any rewritten binding ambiguous under the post-rename snapshot
 - `definition` may succeed as soon as the queried binding is exact inside the loaded graph
-- `references` must return `ErrWorkspaceIncomplete` rather than partial results when reverse-dependency coverage is not yet discovery-complete
+- `references` must return `ErrWorkspaceIncomplete` rather than partial results when reverse-dependency coverage is not yet discovery-complete or the snapshot has a coverage gap
+- the `ErrWorkspaceIncomplete` error for `references` and `rename` names its cause: the error of the last failed scan, or the skipped coverage-gap files
 - `workspace/symbol` may return best-effort matches over the currently loaded graph and reports completeness through `QueryMeta.DiscoveryComplete`
 
 This policy avoids incorrect edits while still giving useful navigation and diagnostics during incomplete editing.
@@ -706,6 +716,7 @@ Protocol rules:
 - `textDocument/references` and `textDocument/rename` may return `RequestFailed` with an explicit "workspace discovery incomplete" reason until exact coverage is available
 - `workspace/symbol` searches the currently loaded graph and may widen results as opportunistic discovery progresses
 - stale, incomplete, or blocked rename operations return `RequestFailed` with a concrete reason
+- `textDocument/references` and `textDocument/rename` failures for incomplete coverage name the failed scan's error or the skipped files in the `RequestFailed` message
 - `workspace/didChangeWatchedFiles` events refresh affected loaded URIs without triggering whole-workspace discovery by default
 - workspace-wide discovery may use a bounded parse worker pool; each worker owns one reusable parser instance and parses files sequentially within that worker
 - `thriftls` may expose the workspace parse worker count as startup configuration; editor clients may surface that as a first-class setting
@@ -757,7 +768,7 @@ Worker-pool policy:
 - the indexer reads only configured workspace roots and include directories
 - no network access is permitted for include resolution
 - symlink escapes outside allowed roots are rejected
-- `MaxFiles` and `MaxFileBytes` defaults are required to cap resource use
+- `MaxFiles` and `MaxFileBytes` defaults are required to cap resource use; exceeding either skips the affected files as coverage gaps instead of failing discovery (see Failure and Partial-State Policy)
 - opportunistic discovery ignores `.git`, `.hg`, `.svn`, `.idea`, `.vscode`, and paths ignored by recursive `.gitignore` rules
 - direct loads for open documents and explicitly resolved include targets bypass `.gitignore`
 

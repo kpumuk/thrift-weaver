@@ -1136,6 +1136,123 @@ func TestServerDispatchReferencesReturnRequestFailedWhenDiscoveryIsIncomplete(t 
 	}
 }
 
+func TestServerWorkspaceDiscoveryLogsSkippedEntriesAndScanFailures(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		// setup adds a bad entry to root and returns the extra workspace roots.
+		setup func(t *testing.T, root string) []string
+		// wantLog is the window/logMessage type and the text it must contain.
+		wantLogType int
+		wantLog     string
+		// wantError is the text the references RequestFailed message must
+		// contain, or "" when references must succeed.
+		wantError string
+	}{
+		{
+			name: "dangling symlink is skipped",
+			setup: func(t *testing.T, root string) []string {
+				if err := os.MkdirAll(filepath.Join(root, "third_party"), 0o750); err != nil {
+					t.Fatalf("MkdirAll: %v", err)
+				}
+				if err := os.Symlink(filepath.Join(root, "missing.thrift"), filepath.Join(root, "third_party", "dangling.thrift")); err != nil {
+					t.Skipf("symlink unsupported: %v", err)
+				}
+				return nil
+			},
+			wantLogType: MessageTypeWarning,
+			wantLog:     "dangling.thrift: symlink target does not exist",
+		},
+		{
+			// A root reached through a file cannot be scanned at all.
+			name: "scan failure",
+			setup: func(_ *testing.T, root string) []string {
+				return []string{filepath.Join(root, "main.thrift", "sub")}
+			},
+			wantLogType: MessageTypeError,
+			wantLog:     "workspace discovery failed: stat ",
+			wantError:   "workspace scan failed: stat ",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := testutil.CopyWorkspaceFixture(t, "navigation")
+			extraRoots := tt.setup(t, root)
+			mainPath := filepath.Join(root, "main.thrift")
+			mainURI := mustCanonicalURI(t, mainPath)
+			mainText := testutil.ReadFile(t, mainPath)
+
+			s := NewServer()
+			out := &lockedBuffer{}
+			s.attachRuntime(t.Context(), out)
+			defer s.detachRuntime()
+			if _, err := s.store.Open(context.Background(), mainURI, 1, mainText); err != nil {
+				t.Fatalf("store.Open: %v", err)
+			}
+			if err := s.configureWorkspaceManager(context.Background(), append([]string{root}, extraRoots...)); err != nil {
+				t.Fatalf("configureWorkspaceManager: %v", err)
+			}
+			s.scheduleWorkspaceDiscovery(index.RebuildReasonOpen)
+			waitForWorkspaceDiscoveryIdle(t, s)
+
+			if err := s.dispatch(context.Background(), Request{
+				JSONRPC: JSONRPCVersion,
+				ID:      json.RawMessage(`41`),
+				Method:  "textDocument/references",
+				Params: mustJSON(t, ReferenceParams{
+					TextDocument: TextDocumentIdentifier{URI: mainURI},
+					Position:     mustLSPPositionForSubstring(t, mainText, "types.User input"),
+					Context:      ReferenceContext{IncludeDeclaration: true},
+				}),
+			}); err != nil {
+				t.Fatalf("dispatch: %v", err)
+			}
+
+			frames := readAllFrames(t, out.Bytes())
+			var logs []LogMessageParams
+			for _, frame := range frames {
+				if frame.msg.Method != "window/logMessage" {
+					continue
+				}
+				var params LogMessageParams
+				marshalRoundtrip(t, frame.msg.Params, &params)
+				logs = append(logs, params)
+			}
+			if len(logs) != 1 || logs[0].Type != tt.wantLogType || !strings.Contains(logs[0].Message, tt.wantLog) {
+				t.Fatalf("logMessage=%+v, want one of type %d containing %q", logs, tt.wantLogType, tt.wantLog)
+			}
+			for _, extraRoot := range extraRoots {
+				if !strings.Contains(logs[0].Message, extraRoot) {
+					t.Fatalf("logMessage=%q, want it to name %s", logs[0].Message, extraRoot)
+				}
+			}
+
+			resp := responseByID(t, frames, "41")
+			if tt.wantError == "" {
+				if resp.Error != nil {
+					t.Fatalf("references error=%+v, want success", resp.Error)
+				}
+				var locations []Location
+				marshalRoundtrip(t, resp.Result, &locations)
+				if len(locations) != 3 {
+					t.Fatalf("references count=%d, want 3", len(locations))
+				}
+				return
+			}
+			if resp.Error == nil || resp.Error.Code != lspErrorRequestFailed ||
+				!strings.Contains(resp.Error.Message, index.ErrWorkspaceIncomplete.Error()) ||
+				!strings.Contains(resp.Error.Message, tt.wantError) ||
+				!strings.Contains(resp.Error.Message, extraRoots[0]) {
+				t.Fatalf("references error=%+v, want RequestFailed with %q naming %s", resp.Error, tt.wantError, extraRoots[0])
+			}
+		})
+	}
+}
+
 func TestServerRunNavigationQueriesReturnEmptyForUnresolvedBinding(t *testing.T) {
 	t.Parallel()
 
@@ -2516,6 +2633,24 @@ func latestDiagnosticsForVersion(t *testing.T, diags []PublishDiagnosticsParams,
 		t.Fatalf("missing diagnostics for version %d in %+v", version, diags)
 	}
 	return last
+}
+
+// lockedBuffer collects server output written from background goroutines.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return bytes.Clone(b.buf.Bytes())
 }
 
 type testFrame struct {

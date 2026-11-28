@@ -201,6 +201,7 @@ Navigation and refactor behavior under lazy discovery:
 - go to definition works as soon as the queried binding is exact inside the currently loaded graph
 - find references fails closed with `workspace discovery incomplete` until background discovery has exact reverse-dependency coverage for the queried symbol
 - rename is also fail-closed on incomplete coverage; `prepareRename` may succeed before rename is allowed
+- discovery skips entries it cannot index (a file over 2 MiB, an unreadable file or directory, files past the 10,000-file cap, dangling or escaping symlinks, unreadable or invalid `.gitignore` rules) and logs each one; while a skipped file could hold references, find references and rename stay fail-closed and their error names it
 - workspace symbol search is best-effort over the currently loaded graph and widens as background discovery progresses
 
 Current debounce:
