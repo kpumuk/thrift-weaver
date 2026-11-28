@@ -21,6 +21,16 @@ const (
 	DiagnosticRenameTargetTainted       = "INDEX_RENAME_TARGET_TAINTED"
 	DiagnosticRenameInvalidName         = "INDEX_RENAME_INVALID_NAME"
 	DiagnosticRenameCollision           = "INDEX_RENAME_COLLISION"
+	// DiagnosticDiscoveryCoverageGap marks a workspace file that discovery
+	// could not index although it may hold declarations or references:
+	// oversized, unreadable, in an unreadable directory, governed by an
+	// unreadable .gitignore or an unparseable negation, or past MaxFiles.
+	DiagnosticDiscoveryCoverageGap = "INDEX_DISCOVERY_COVERAGE_GAP"
+	// DiagnosticDiscoveryEntrySkipped marks an entry that discovery skipped
+	// without losing indexable content: a dangling symlink, a symlink that
+	// leaves the workspace roots, or a positive .gitignore pattern that cannot
+	// be parsed.
+	DiagnosticDiscoveryEntrySkipped = "INDEX_DISCOVERY_ENTRY_SKIPPED"
 )
 
 func newDiagnostic(uri, code, message string, severity syntax.Severity, span text.Span) IndexDiagnostic {

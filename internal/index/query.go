@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"fmt"
 	"os"
 	"slices"
 	"strings"
@@ -57,8 +58,10 @@ func (m *Manager) References(ctx context.Context, doc QueryDocument, pos text.UT
 	if symbol == nil {
 		return []Location{}, qctx.meta, nil
 	}
-	if !qctx.meta.DiscoveryComplete {
-		return nil, qctx.meta, ErrWorkspaceIncomplete
+	// Discovery must have finished, but files it skipped do not block this
+	// read-only query: the answer covers every indexed file.
+	if err := m.discoveryError(qctx.snapshot); err != nil {
+		return nil, qctx.meta, err
 	}
 
 	refs := qctx.snapshot.RefsByTarget[symbol.ID]
@@ -75,6 +78,47 @@ func (m *Manager) References(ctx context.Context, doc QueryDocument, pos text.UT
 	}
 	sortLocations(out)
 	return out, qctx.meta, nil
+}
+
+// maxCoverageGapsInError caps how many skipped files an error names.
+const maxCoverageGapsInError = 3
+
+// discoveryError returns nil once discovery has finished for snapshot, as
+// references require. Otherwise it returns an error wrapping
+// ErrWorkspaceIncomplete that names the last failed scan, if any.
+func (m *Manager) discoveryError(snapshot *WorkspaceSnapshot) error {
+	if snapshot.DiscoveryComplete {
+		return nil
+	}
+	if scanErr := m.scanErr.Load(); scanErr != nil {
+		return fmt.Errorf("%w: workspace scan failed: %w", ErrWorkspaceIncomplete, *scanErr)
+	}
+	return ErrWorkspaceIncomplete
+}
+
+// coverageGapError returns an error wrapping ErrWorkspaceIncomplete that names
+// the files discovery skipped although they may hold references, or nil when
+// there are none. Rename needs every reference, so it refuses on a gap.
+func coverageGapError(snapshot *WorkspaceSnapshot) error {
+	var gaps []string
+	total := 0
+	for _, issue := range snapshot.SnapshotIssues {
+		if issue.Code != DiagnosticDiscoveryCoverageGap {
+			continue
+		}
+		total++
+		if len(gaps) < maxCoverageGapsInError {
+			gaps = append(gaps, issue.Message)
+		}
+	}
+	if total == 0 {
+		return nil
+	}
+	msg := strings.Join(gaps, "; ")
+	if total > len(gaps) {
+		msg += fmt.Sprintf("; and %d more", total-len(gaps))
+	}
+	return fmt.Errorf("%w: %s", ErrWorkspaceIncomplete, msg)
 }
 
 // WorkspaceSymbols searches indexed top-level symbols by name.
@@ -155,8 +199,11 @@ func (m *Manager) Rename(ctx context.Context, doc QueryDocument, pos text.UTF16P
 		m.observeRenameBlockers(blockers)
 		return &RenameResult{Placeholder: placeholder, Blockers: blockers}, qctx.meta, ErrRenameBlocked
 	}
-	if !qctx.meta.DiscoveryComplete {
-		return &RenameResult{Placeholder: placeholder}, qctx.meta, ErrWorkspaceIncomplete
+	if err := m.discoveryError(qctx.snapshot); err != nil {
+		return &RenameResult{Placeholder: placeholder}, qctx.meta, err
+	}
+	if err := coverageGapError(qctx.snapshot); err != nil {
+		return &RenameResult{Placeholder: placeholder}, qctx.meta, err
 	}
 
 	if blocker := validateRenameIdentifier(target.symbol, newName); blocker != nil {

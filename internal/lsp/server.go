@@ -27,6 +27,8 @@ type Server struct {
 	lint  *lint.Runner
 
 	workspaceIndexWorkers int
+	workspaceMaxFiles     int
+	workspaceMaxFileBytes int64
 
 	mu            sync.Mutex
 	shutdown      bool
@@ -94,6 +96,10 @@ const defaultLintDebounce = 150 * time.Millisecond
 // Options configures process-wide LSP server behavior.
 type Options struct {
 	WorkspaceIndexWorkers int
+	// WorkspaceMaxFiles and WorkspaceMaxFileBytes cap workspace discovery;
+	// 0 keeps the index defaults.
+	WorkspaceMaxFiles     int
+	WorkspaceMaxFileBytes int64
 }
 
 // NewServer creates a new LSP server instance.
@@ -107,6 +113,8 @@ func NewServerWithOptions(opts Options) *Server {
 		store:                 NewSnapshotStore(),
 		lint:                  lint.NewDefaultRunner(),
 		workspaceIndexWorkers: opts.WorkspaceIndexWorkers,
+		workspaceMaxFiles:     opts.WorkspaceMaxFiles,
+		workspaceMaxFileBytes: opts.WorkspaceMaxFileBytes,
 		requestCancels:        make(map[string]context.CancelFunc),
 		pendingCancelled:      make(map[string]struct{}),
 		lintDebounce:          defaultLintDebounce,
@@ -659,6 +667,8 @@ func (s *Server) configureWorkspaceManager(ctx context.Context, roots []string) 
 	manager := index.NewManager(index.Options{
 		WorkspaceRoots: roots,
 		ParseWorkers:   s.workspaceIndexWorkers,
+		MaxFiles:       s.workspaceMaxFiles,
+		MaxFileBytes:   s.workspaceMaxFileBytes,
 		Hooks:          s.workspaceIndexHooks(),
 	})
 	keepManager := false
@@ -851,7 +861,7 @@ func (s *Server) runWorkspaceDiscoveryLoop() {
 		if manager != nil {
 			reason := s.workspaceDiscoveryReasonSnapshot()
 			if s.shouldRescanWorkspace(manager, reason) {
-				_ = manager.RescanWorkspaceWithReason(context.Background(), reason)
+				s.logWorkspaceDiscoveryResult(manager, manager.RescanWorkspaceWithReason(context.Background(), reason))
 				s.scheduleWorkspaceLintPublishForAllOpenDocuments()
 			}
 		}
@@ -865,6 +875,40 @@ func (s *Server) runWorkspaceDiscoveryLoop() {
 		s.workspaceDiscoveryQueued = false
 		s.workspaceDiscoveryMu.Unlock()
 	}
+}
+
+// logWorkspaceDiscoveryResult logs a failed rescan as an error and each entry
+// a successful rescan skipped as a warning.
+func (s *Server) logWorkspaceDiscoveryResult(manager *index.Manager, err error) {
+	if err != nil {
+		_ = s.writeLogMessage(MessageTypeError, "workspace discovery failed: "+err.Error())
+		return
+	}
+	snapshot, ok := manager.Snapshot()
+	if !ok {
+		return
+	}
+	for _, issue := range snapshot.SnapshotIssues {
+		if issue.Code == index.DiagnosticDiscoveryCoverageGap || issue.Code == index.DiagnosticDiscoveryEntrySkipped {
+			_ = s.writeLogMessage(MessageTypeWarning, issue.Message)
+		}
+	}
+}
+
+func (s *Server) writeLogMessage(messageType int, message string) error {
+	body, err := json.Marshal(struct {
+		JSONRPC string           `json:"jsonrpc"`
+		Method  string           `json:"method"`
+		Params  LogMessageParams `json:"params"`
+	}{
+		JSONRPC: JSONRPCVersion,
+		Method:  "window/logMessage",
+		Params:  LogMessageParams{Type: messageType, Message: message},
+	})
+	if err != nil {
+		return err
+	}
+	return s.writeMessage(body)
 }
 
 func (s *Server) workspaceDiscoveryReasonSnapshot() index.RebuildReason {

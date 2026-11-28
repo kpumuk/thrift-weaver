@@ -117,6 +117,10 @@ func TestRunPathCrossFileResolvesIncludes(t *testing.T) {
 		args    []string
 		include string
 		setup   func(t *testing.T, root string)
+		// wantStderr is a warning that must name the skipped entry.
+		wantStderr string
+		// wantNoWarning requires that nothing was skipped.
+		wantNoWarning bool
 	}{
 		{
 			name:    "sibling include",
@@ -145,6 +149,38 @@ func TestRunPathCrossFileResolvesIncludes(t *testing.T) {
 			args:    []string{"--cross-file", "workspace"},
 			include: "types.thrift",
 		},
+		{
+			name:    "workspace mode skips dangling symlink",
+			args:    []string{"--cross-file", "workspace"},
+			include: "types.thrift",
+			setup: func(t *testing.T, root string) {
+				t.Helper()
+				if err := os.Symlink(filepath.Join(root, "missing-target.thrift"), filepath.Join(root, "dangling.thrift")); err != nil {
+					t.Fatalf("Symlink: %v", err)
+				}
+			},
+			wantStderr: "dangling.thrift: symlink target does not exist",
+		},
+		{
+			name:    "workspace mode skips oversized file",
+			args:    []string{"--cross-file", "workspace"},
+			include: "types.thrift",
+			setup: func(t *testing.T, root string) {
+				t.Helper()
+				writeTestFile(t, filepath.Join(root, "big.thrift"), strings.Repeat(" ", 2800000))
+			},
+			wantStderr: "big.thrift: file exceeds size limit (2800000 > 2097152 bytes)",
+		},
+		{
+			name:    "workspace mode with a raised size limit",
+			args:    []string{"--cross-file", "workspace", "--workspace-max-file-bytes", "3000000"},
+			include: "types.thrift",
+			setup: func(t *testing.T, root string) {
+				t.Helper()
+				writeTestFile(t, filepath.Join(root, "big.thrift"), strings.Repeat(" ", 2800000))
+			},
+			wantNoWarning: true,
+		},
 	}
 
 	for _, tt := range tests {
@@ -164,6 +200,17 @@ func TestRunPathCrossFileResolvesIncludes(t *testing.T) {
 			if code != exitOK {
 				t.Fatalf("exit code = %d, want %d; stderr=%q", code, exitOK, errb.String())
 			}
+			// Discovery reports paths under the resolved root (macOS /var is a symlink).
+			resolvedRoot, err := filepath.EvalSymlinks(root)
+			if err != nil {
+				t.Fatalf("EvalSymlinks: %v", err)
+			}
+			if tt.wantStderr != "" && !strings.Contains(errb.String(), "thriftlint: warning: workspace discovery skipped "+filepath.Join(resolvedRoot, tt.wantStderr)) {
+				t.Fatalf("stderr=%q, want a warning containing %q", errb.String(), tt.wantStderr)
+			}
+			if tt.wantNoWarning && strings.Contains(errb.String(), "warning") {
+				t.Fatalf("stderr=%q, want no warning", errb.String())
+			}
 		})
 	}
 }
@@ -175,6 +222,18 @@ func writeTestFile(t *testing.T, path, content string) {
 	}
 	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
+	}
+}
+
+func TestRunRejectsNegativeWorkspaceLimits(t *testing.T) {
+	t.Parallel()
+
+	for _, flag := range []string{"--workspace-max-files", "--workspace-max-file-bytes"} {
+		var out, errb bytes.Buffer
+		code := run(context.Background(), strings.NewReader(""), &out, &errb, []string{flag, "-1", "main.thrift"})
+		if code != exitInternal || !strings.Contains(errb.String(), flag+" must be >= 0") {
+			t.Fatalf("%s -1: exit=%d stderr=%q, want rejection", flag, code, errb.String())
+		}
 	}
 }
 

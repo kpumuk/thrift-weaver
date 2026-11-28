@@ -1136,6 +1136,182 @@ func TestServerDispatchReferencesReturnRequestFailedWhenDiscoveryIsIncomplete(t 
 	}
 }
 
+func TestServerWorkspaceDiscoveryLogsSkippedEntriesAndScanFailures(t *testing.T) {
+	t.Parallel()
+
+	// writeLarge adds a file just over the default 2 MiB discovery limit that
+	// references types.User.
+	writeLarge := func(t *testing.T, root string) []string {
+		t.Helper()
+		src := "include \"types.thrift\"\nstruct Big {\n  1: types.User user,\n}\n" + strings.Repeat(" ", 2<<20)
+		if err := os.WriteFile(filepath.Join(root, "big.thrift"), []byte(src), 0o600); err != nil {
+			t.Fatalf("WriteFile: %v", err)
+		}
+		return nil
+	}
+
+	tests := []struct {
+		name string
+		opts Options
+		// setup adds a bad entry to root and returns the extra workspace roots.
+		setup func(t *testing.T, root string) []string
+		// wantLogType and wantLog describe the one window/logMessage expected,
+		// or none when wantLog is "".
+		wantLogType int
+		wantLog     string
+		// wantRefs is the references count when references must succeed.
+		wantRefs int
+		// wantRefsError and wantRenameError are texts the RequestFailed
+		// messages must contain, or "" when the request must succeed.
+		wantRefsError   string
+		wantRenameError string
+	}{
+		{
+			name: "dangling symlink is skipped",
+			setup: func(t *testing.T, root string) []string {
+				if err := os.MkdirAll(filepath.Join(root, "third_party"), 0o750); err != nil {
+					t.Fatalf("MkdirAll: %v", err)
+				}
+				if err := os.Symlink(filepath.Join(root, "missing.thrift"), filepath.Join(root, "third_party", "dangling.thrift")); err != nil {
+					t.Skipf("symlink unsupported: %v", err)
+				}
+				return nil
+			},
+			wantLogType: MessageTypeWarning,
+			wantLog:     "dangling.thrift: symlink target does not exist",
+			wantRefs:    3,
+		},
+		{
+			// References answer over the indexed files; rename refuses
+			// because big.thrift may reference the target.
+			name:            "oversized file is a coverage gap",
+			setup:           writeLarge,
+			wantLogType:     MessageTypeWarning,
+			wantLog:         "big.thrift: file exceeds size limit",
+			wantRefs:        3,
+			wantRenameError: "big.thrift: file exceeds size limit",
+		},
+		{
+			name:     "raised size limit indexes the large file",
+			opts:     Options{WorkspaceMaxFileBytes: 3 << 20},
+			setup:    writeLarge,
+			wantRefs: 4,
+		},
+		{
+			// A root reached through a file cannot be scanned at all.
+			name: "scan failure",
+			setup: func(_ *testing.T, root string) []string {
+				return []string{filepath.Join(root, "main.thrift", "sub")}
+			},
+			wantLogType:     MessageTypeError,
+			wantLog:         "workspace discovery failed: stat ",
+			wantRefsError:   "workspace scan failed: stat ",
+			wantRenameError: "workspace scan failed: stat ",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := testutil.CopyWorkspaceFixture(t, "navigation")
+			extraRoots := tt.setup(t, root)
+			mainPath := filepath.Join(root, "main.thrift")
+			mainURI := mustCanonicalURI(t, mainPath)
+			mainText := testutil.ReadFile(t, mainPath)
+
+			s := NewServerWithOptions(tt.opts)
+			out := &lockedBuffer{}
+			s.attachRuntime(t.Context(), out)
+			defer s.detachRuntime()
+			if _, err := s.store.Open(context.Background(), mainURI, 1, mainText); err != nil {
+				t.Fatalf("store.Open: %v", err)
+			}
+			if err := s.configureWorkspaceManager(context.Background(), append([]string{root}, extraRoots...)); err != nil {
+				t.Fatalf("configureWorkspaceManager: %v", err)
+			}
+			s.scheduleWorkspaceDiscovery(index.RebuildReasonOpen)
+			waitForWorkspaceDiscoveryIdle(t, s)
+
+			pos := mustLSPPositionForSubstring(t, mainText, "types.User input")
+			for _, req := range []Request{
+				{JSONRPC: JSONRPCVersion, ID: json.RawMessage(`41`), Method: "textDocument/references", Params: mustJSON(t, ReferenceParams{
+					TextDocument: TextDocumentIdentifier{URI: mainURI},
+					Position:     pos,
+					Context:      ReferenceContext{IncludeDeclaration: true},
+				})},
+				{JSONRPC: JSONRPCVersion, ID: json.RawMessage(`42`), Method: "textDocument/rename", Params: mustJSON(t, RenameParams{
+					TextDocument: TextDocumentIdentifier{URI: mainURI},
+					Position:     pos,
+					NewName:      "Person",
+				})},
+			} {
+				if err := s.dispatch(context.Background(), req); err != nil {
+					t.Fatalf("dispatch %s: %v", req.Method, err)
+				}
+			}
+
+			frames := readAllFrames(t, out.Bytes())
+			var logs []LogMessageParams
+			for _, frame := range frames {
+				if frame.msg.Method != "window/logMessage" {
+					continue
+				}
+				var params LogMessageParams
+				marshalRoundtrip(t, frame.msg.Params, &params)
+				logs = append(logs, params)
+			}
+			if tt.wantLog == "" {
+				if len(logs) != 0 {
+					t.Fatalf("logMessage=%+v, want none", logs)
+				}
+			} else if len(logs) != 1 || logs[0].Type != tt.wantLogType || !strings.Contains(logs[0].Message, tt.wantLog) {
+				t.Fatalf("logMessage=%+v, want one of type %d containing %q", logs, tt.wantLogType, tt.wantLog)
+			}
+			for _, extraRoot := range extraRoots {
+				if !strings.Contains(logs[0].Message, extraRoot) {
+					t.Fatalf("logMessage=%q, want it to name %s", logs[0].Message, extraRoot)
+				}
+			}
+
+			checkRequestFailed := func(method string, resp Response, want string) {
+				t.Helper()
+				if resp.Error == nil || resp.Error.Code != lspErrorRequestFailed ||
+					!strings.Contains(resp.Error.Message, index.ErrWorkspaceIncomplete.Error()) ||
+					!strings.Contains(resp.Error.Message, want) {
+					t.Fatalf("%s error=%+v, want RequestFailed with %q", method, resp.Error, want)
+				}
+				for _, extraRoot := range extraRoots {
+					if !strings.Contains(resp.Error.Message, extraRoot) {
+						t.Fatalf("%s message=%q, want it to name %s", method, resp.Error.Message, extraRoot)
+					}
+				}
+			}
+
+			refs := responseByID(t, frames, "41")
+			if tt.wantRefsError != "" {
+				checkRequestFailed("references", refs, tt.wantRefsError)
+			} else {
+				if refs.Error != nil {
+					t.Fatalf("references error=%+v, want success", refs.Error)
+				}
+				var locations []Location
+				marshalRoundtrip(t, refs.Result, &locations)
+				if len(locations) != tt.wantRefs {
+					t.Fatalf("references count=%d, want %d", len(locations), tt.wantRefs)
+				}
+			}
+
+			rename := responseByID(t, frames, "42")
+			if tt.wantRenameError != "" {
+				checkRequestFailed("rename", rename, tt.wantRenameError)
+			} else if rename.Error != nil {
+				t.Fatalf("rename error=%+v, want success", rename.Error)
+			}
+		})
+	}
+}
+
 func TestServerRunNavigationQueriesReturnEmptyForUnresolvedBinding(t *testing.T) {
 	t.Parallel()
 
@@ -2516,6 +2692,24 @@ func latestDiagnosticsForVersion(t *testing.T, diags []PublishDiagnosticsParams,
 		t.Fatalf("missing diagnostics for version %d in %+v", version, diags)
 	}
 	return last
+}
+
+// lockedBuffer collects server output written from background goroutines.
+type lockedBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *lockedBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *lockedBuffer) Bytes() []byte {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return bytes.Clone(b.buf.Bytes())
 }
 
 type testFrame struct {

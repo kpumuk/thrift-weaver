@@ -123,6 +123,7 @@ thriftlint --cross-file workspace --workspace-root . --include-dir idl path/to/f
 - `--cross-file`: cross-file analysis mode, `off`, `transitive`, or `workspace`
 - `--workspace-root`: workspace root for cross-file analysis, repeatable
 - `--include-dir`: include directory for cross-file analysis, repeatable
+- `--workspace-max-files`, `--workspace-max-file-bytes`: raise or lower the `--cross-file workspace` discovery limits (default 10,000 files and 2 MiB per file; `0` keeps the default)
 
 ### Cross-file analysis modes
 
@@ -199,8 +200,10 @@ When cross-file analysis is enabled, `thriftlint` also checks:
 Navigation and refactor behavior under lazy discovery:
 
 - go to definition works as soon as the queried binding is exact inside the currently loaded graph
-- find references fails closed with `workspace discovery incomplete` until background discovery has exact reverse-dependency coverage for the queried symbol
+- find references fails closed with `workspace discovery incomplete` until background discovery finishes; after that it answers over every indexed file
 - rename is also fail-closed on incomplete coverage; `prepareRename` may succeed before rename is allowed
+- discovery skips entries it cannot index (a file over 2 MiB, an unreadable file or directory, files past the 10,000-file cap, dangling or escaping symlinks, unreadable or invalid `.gitignore` rules) and logs each one; while a skipped file could hold references, find references may miss uses in it, and rename stays fail-closed with an error that names it
+- if the skipped file is one you need, raise the limits with `thrift.workspace.maxFiles` and `thrift.workspace.maxFileSizeMiB` (or `--workspace-max-files` and `--workspace-max-file-bytes`)
 - workspace symbol search is best-effort over the currently loaded graph and widens as background discovery progresses
 
 Current debounce:
@@ -288,6 +291,8 @@ Useful settings:
 - `thrift.server.path`: path to `thriftls`
 - `thrift.server.args`: extra args for `thriftls`
 - `thrift.workspace.indexWorkers`: maximum parallel workers used for workspace indexing (`0` = server default)
+- `thrift.workspace.maxFiles`: maximum number of `.thrift` files indexed in the workspace (`0` = server default of 10,000)
+- `thrift.workspace.maxFileSizeMiB`: maximum size of a `.thrift` file indexed during workspace discovery, in MiB (`0` = server default of 2 MiB)
 - `thrift.format.lineWidth`: preferred formatter width (forwarded by extension; server support may evolve)
 - `thrift.trace.server`: LSP trace (`off`, `messages`, `verbose`)
 - `thrift.managedInstall.enabled`: enable/disable managed `thriftls` install

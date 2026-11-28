@@ -2,7 +2,9 @@ package index
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -10,6 +12,9 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/kpumuk/thrift-weaver/internal/syntax"
+	"github.com/kpumuk/thrift-weaver/internal/text"
 )
 
 type scannedFile struct {
@@ -23,10 +28,23 @@ type scannedFile struct {
 type scanWorkspaceResult struct {
 	files                 []scannedFile
 	gitIgnoreSkippedPaths int
+	// issues lists the entries discovery skipped, sorted. Entries whose
+	// content may hold declarations or references carry
+	// DiagnosticDiscoveryCoverageGap; the rest carry
+	// DiagnosticDiscoveryEntrySkipped.
+	issues []IndexDiagnostic
 }
 
-type scanWorkspaceStats struct {
-	gitIgnoreSkippedPaths int
+// workspaceScan holds the state of one scanWorkspace walk. A bad entry is
+// skipped and recorded as an issue instead of aborting the walk.
+type workspaceScan struct {
+	allowedRoots  []string
+	maxFiles      int
+	maxFileBytes  int64
+	matchersByDir map[string][]*gitIgnoreMatcher
+	seen          map[DocumentKey]struct{}
+	result        scanWorkspaceResult
+	limitReached  bool
 }
 
 func scanWorkspace(ctx context.Context, roots []string, includeDirs []string, maxFiles int, maxFileBytes int64) (scanWorkspaceResult, error) {
@@ -39,9 +57,13 @@ func scanWorkspace(ctx context.Context, roots []string, includeDirs []string, ma
 		return scanWorkspaceResult{}, err
 	}
 
-	out := make([]scannedFile, 0, 16)
-	seen := make(map[DocumentKey]struct{})
-	stats := scanWorkspaceStats{}
+	s := &workspaceScan{
+		allowedRoots: allowedRoots,
+		maxFiles:     maxFiles,
+		maxFileBytes: maxFileBytes,
+		seen:         make(map[DocumentKey]struct{}),
+		result:       scanWorkspaceResult{files: make([]scannedFile, 0, 16)},
+	}
 	for _, dir := range dirs {
 		if err := ctx.Err(); err != nil {
 			return scanWorkspaceResult{}, err
@@ -52,37 +74,45 @@ func scanWorkspace(ctx context.Context, roots []string, includeDirs []string, ma
 			if os.IsNotExist(err) {
 				continue
 			}
-			return scanWorkspaceResult{}, fmt.Errorf("stat %s: %w", dir, err)
+			// A configured root that exists but cannot be reached is a
+			// configuration error, not a stray entry.
+			return scanWorkspaceResult{}, err
 		}
 		if !info.IsDir() {
 			continue
 		}
 
-		matchersByDir := make(map[string][]*gitIgnoreMatcher)
-		rootMatchers, err := gitIgnoreMatchersForDir(dir, nil)
-		if err != nil {
-			return scanWorkspaceResult{}, err
-		}
-		matchersByDir[dir] = rootMatchers
-
+		s.matchersByDir = make(map[string][]*gitIgnoreMatcher)
+		s.matchersByDir[dir] = s.gitIgnoreMatchersForDir(dir, nil)
 		err = filepath.WalkDir(dir, func(path string, d os.DirEntry, walkErr error) error {
-			if walkErr != nil {
-				return walkErr
-			}
 			if err := ctx.Err(); err != nil {
 				return err
 			}
-			if d.IsDir() {
-				return walkWorkspaceDir(path, dir, d.Name(), matchersByDir, &stats)
+			if s.limitReached {
+				return filepath.SkipAll
 			}
-			return walkWorkspaceFile(path, d, matchersByDir, allowedRoots, seen, &out, maxFiles, maxFileBytes, &stats)
+			if walkErr != nil {
+				// WalkDir reports a directory it cannot list after visiting it.
+				s.coverageGap(path, "cannot read directory: "+pathErrorReason(walkErr))
+				if d != nil && d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if d.IsDir() {
+				return s.walkDir(path, dir, d.Name())
+			}
+			return s.walkFile(path, d)
 		})
 		if err != nil {
 			return scanWorkspaceResult{}, err
 		}
+		if s.limitReached {
+			break
+		}
 	}
 
-	slices.SortFunc(out, func(a, b scannedFile) int {
+	slices.SortFunc(s.result.files, func(a, b scannedFile) int {
 		switch {
 		case a.Key < b.Key:
 			return -1
@@ -92,10 +122,64 @@ func scanWorkspace(ctx context.Context, roots []string, includeDirs []string, ma
 			return 0
 		}
 	})
-	return scanWorkspaceResult{
-		files:                 out,
-		gitIgnoreSkippedPaths: stats.gitIgnoreSkippedPaths,
-	}, nil
+	sortDiagnostics(s.result.issues)
+	return s.result, nil
+}
+
+// coverageGap records a skipped entry whose content may hold declarations or
+// references, so queries that need every workspace file cannot be exact.
+func (s *workspaceScan) coverageGap(path, reason string) {
+	s.record(path, DiagnosticDiscoveryCoverageGap, reason)
+}
+
+// skipped records a skipped entry that cannot hold indexable content.
+func (s *workspaceScan) skipped(path, reason string) {
+	s.record(path, DiagnosticDiscoveryEntrySkipped, reason)
+}
+
+// record adds an issue unless indexed files and recorded issues have used up
+// maxFiles; then it stops the scan instead, so bad entries cannot make the
+// walk record without bound.
+func (s *workspaceScan) record(path, code, reason string) {
+	if s.limitReached {
+		return
+	}
+	if s.budgetSpent() {
+		s.stopAt(path)
+		return
+	}
+	s.result.issues = append(s.result.issues, discoveryIssue(path, code, reason))
+}
+
+func (s *workspaceScan) budgetSpent() bool {
+	return len(s.result.files)+len(s.result.issues) >= s.maxFiles
+}
+
+// stopAt ends the scan at path and records it as the first entry left out,
+// so queries that need every file stay exact.
+func (s *workspaceScan) stopAt(path string) {
+	s.limitReached = true
+	s.result.issues = append(s.result.issues, discoveryIssue(path, DiagnosticDiscoveryCoverageGap,
+		fmt.Sprintf("workspace file limit reached (maxFiles=%d, counting skipped entries); this and any later entries are not indexed, raise the workspace file limit to index them", s.maxFiles)))
+}
+
+func discoveryIssue(path, code, reason string) IndexDiagnostic {
+	return newDiagnostic(
+		fileURIFromPathForOS(filepath.Clean(path), runtime.GOOS),
+		code,
+		fmt.Sprintf("workspace discovery skipped %s: %s", path, reason),
+		syntax.SeverityWarning,
+		text.Span{},
+	)
+}
+
+// pathErrorReason returns the cause of err without the path that the issue
+// message already names.
+func pathErrorReason(err error) string {
+	if pathErr, ok := errors.AsType[*fs.PathError](err); ok {
+		return pathErr.Err.Error()
+	}
+	return err.Error()
 }
 
 func scanDirectories(roots []string, includeDirs []string) ([]string, error) {
@@ -183,7 +267,7 @@ func pathWithinRoot(path string, root string) bool {
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
 }
 
-func walkWorkspaceDir(path string, root string, name string, matchersByDir map[string][]*gitIgnoreMatcher, stats *scanWorkspaceStats) error {
+func (s *workspaceScan) walkDir(path string, root string, name string) error {
 	if path != root && isIgnoredWorkspaceDir(name) {
 		return filepath.SkipDir
 	}
@@ -191,61 +275,54 @@ func walkWorkspaceDir(path string, root string, name string, matchersByDir map[s
 		return nil
 	}
 
-	matchers := matchersByDir[filepath.Dir(path)]
-	ignored, err := matchesGitIgnore(matchers, path, true)
-	if err != nil {
-		return err
-	}
-	if ignored {
-		if stats != nil {
-			stats.gitIgnoreSkippedPaths++
-		}
+	matchers := s.matchersByDir[filepath.Dir(path)]
+	if matchesGitIgnore(matchers, path, true) {
+		s.result.gitIgnoreSkippedPaths++
 		return filepath.SkipDir
 	}
 
-	matchersByDir[path], err = gitIgnoreMatchersForDir(path, matchers)
-	return err
+	s.matchersByDir[path] = s.gitIgnoreMatchersForDir(path, matchers)
+	return nil
 }
 
-func walkWorkspaceFile(path string, d os.DirEntry, matchersByDir map[string][]*gitIgnoreMatcher, allowedRoots []string, seen map[DocumentKey]struct{}, out *[]scannedFile, maxFiles int, maxFileBytes int64, stats *scanWorkspaceStats) error {
-	ignored, err := matchesGitIgnore(matchersByDir[filepath.Dir(path)], path, false)
-	if err != nil {
-		return err
-	}
-	if ignored {
-		if stats != nil {
-			stats.gitIgnoreSkippedPaths++
-		}
+func (s *workspaceScan) walkFile(path string, d os.DirEntry) error {
+	if matchesGitIgnore(s.matchersByDir[filepath.Dir(path)], path, false) {
+		s.result.gitIgnoreSkippedPaths++
 		return nil
 	}
 	if filepath.Ext(d.Name()) != ".thrift" {
 		return nil
 	}
-	if len(*out) >= maxFiles {
-		return fmt.Errorf("workspace file limit exceeded: maxFiles=%d", maxFiles)
+	if s.budgetSpent() {
+		s.stopAt(path)
+		return filepath.SkipAll
 	}
 
-	info, err := d.Info()
-	if err != nil {
-		return err
-	}
-	if maxFileBytes > 0 && info.Size() > maxFileBytes {
-		return fmt.Errorf("workspace file exceeds size limit: %s (%d > %d)", path, info.Size(), maxFileBytes)
+	info, ok := s.entryInfo(path, d)
+	if !ok {
+		return nil
 	}
 
 	resolvedPath, displayURI, key, err := canonicalizeScannedWorkspacePath(path, d)
 	if err != nil {
-		return err
+		s.coverageGap(path, "cannot resolve path: "+err.Error())
+		//nolint:nilerr // the entry is recorded as a coverage gap and the walk continues
+		return nil
 	}
-	if !pathWithinAnyRoot(resolvedPath, allowedRoots) {
-		return fmt.Errorf("workspace file resolves outside allowed roots: %s", path)
+	if !pathWithinAnyRoot(resolvedPath, s.allowedRoots) {
+		s.skipped(path, "resolves outside the workspace roots")
+		return nil
 	}
-	if _, ok := seen[key]; ok {
+	if s.maxFileBytes > 0 && info.Size() > s.maxFileBytes {
+		s.coverageGap(path, fmt.Sprintf("file exceeds size limit (%d > %d bytes), raise the workspace file size limit to index it", info.Size(), s.maxFileBytes))
+		return nil
+	}
+	if _, ok := s.seen[key]; ok {
 		return nil
 	}
 
-	seen[key] = struct{}{}
-	*out = append(*out, scannedFile{
+	s.seen[key] = struct{}{}
+	s.result.files = append(s.result.files, scannedFile{
 		Path:       resolvedPath,
 		DisplayURI: displayURI,
 		Key:        key,
@@ -253,6 +330,37 @@ func walkWorkspaceFile(path string, d os.DirEntry, matchersByDir map[string][]*g
 		ModTime:    info.ModTime(),
 	})
 	return nil
+}
+
+// entryInfo returns the file info of a .thrift entry, following a symlink to
+// its target so the size limit applies to the bytes that would be read. It
+// returns false for an entry to skip, after recording why when that matters.
+func (s *workspaceScan) entryInfo(path string, d os.DirEntry) (os.FileInfo, bool) {
+	if d.Type()&os.ModeSymlink == 0 {
+		info, err := d.Info()
+		switch {
+		case err == nil:
+			return info, true
+		case os.IsNotExist(err):
+			// Removed during the walk.
+		default:
+			s.coverageGap(path, "cannot stat file: "+pathErrorReason(err))
+		}
+		return nil, false
+	}
+
+	info, err := os.Stat(path)
+	switch {
+	case os.IsNotExist(err):
+		s.skipped(path, "symlink target does not exist")
+	case err != nil:
+		s.coverageGap(path, "cannot stat symlink target: "+pathErrorReason(err))
+	case info.IsDir():
+		// A symlink to a directory is not followed.
+	default:
+		return info, true
+	}
+	return nil, false
 }
 
 func canonicalizeScannedWorkspacePath(path string, d os.DirEntry) (resolvedPath string, displayURI string, key DocumentKey, err error) {
@@ -287,43 +395,63 @@ type gitIgnoreRule struct {
 	regex    *regexp.Regexp
 }
 
-func gitIgnoreMatchersForDir(dir string, inherited []*gitIgnoreMatcher) ([]*gitIgnoreMatcher, error) {
+func (s *workspaceScan) gitIgnoreMatchersForDir(dir string, inherited []*gitIgnoreMatcher) []*gitIgnoreMatcher {
 	out := slices.Clone(inherited)
-	matcher, err := readGitIgnoreMatcher(dir)
-	if err != nil {
-		return nil, err
-	}
+	matcher := s.readGitIgnoreMatcher(dir)
 	if matcher == nil {
-		return out, nil
+		return out
 	}
-	return append(out, matcher), nil
+	return append(out, matcher)
 }
 
-func readGitIgnoreMatcher(dir string) (*gitIgnoreMatcher, error) {
+// readGitIgnoreMatcher loads dir/.gitignore. Like git, it ignores a file it
+// cannot read and a pattern it cannot parse, and records each as an issue.
+// An unreadable file or an unparseable negation is a coverage gap: it could
+// re-include a file that another rule excludes.
+func (s *workspaceScan) readGitIgnoreMatcher(dir string) *gitIgnoreMatcher {
 	path := filepath.Join(dir, ".gitignore")
 	src, err := os.ReadFile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, nil
+		if !os.IsNotExist(err) && dirReadable(dir) {
+			s.coverageGap(path, "cannot read .gitignore, so its rules are not applied: "+pathErrorReason(err))
 		}
-		return nil, err
+		return nil
 	}
 
 	lines := strings.Split(string(src), "\n")
 	rules := make([]gitIgnoreRule, 0, len(lines))
-	for _, raw := range lines {
+	for i, raw := range lines {
 		rule, ok, err := parseGitIgnoreRule(raw)
 		if err != nil {
-			return nil, fmt.Errorf("parse %s: %w", path, err)
+			pattern := strings.TrimSpace(raw)
+			code := DiagnosticDiscoveryEntrySkipped
+			if strings.HasPrefix(pattern, "!") {
+				// The parser rejects some patterns git accepts, and a dropped
+				// negation could hide a file that git includes.
+				code = DiagnosticDiscoveryCoverageGap
+			}
+			s.record(path, code, fmt.Sprintf("line %d: invalid pattern %q is not applied: %v", i+1, pattern, err))
+			continue
 		}
 		if ok {
 			rules = append(rules, rule)
 		}
 	}
 	if len(rules) == 0 {
-		return nil, nil
+		return nil
 	}
-	return &gitIgnoreMatcher{baseDir: dir, rules: rules}, nil
+	return &gitIgnoreMatcher{baseDir: dir, rules: rules}
+}
+
+// dirReadable reports whether dir can be opened. The walk reports a directory
+// it cannot read, so its .gitignore needs no issue of its own.
+func dirReadable(dir string) bool {
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	_ = f.Close()
+	return true
 }
 
 func parseGitIgnoreRule(raw string) (gitIgnoreRule, bool, error) {
@@ -361,13 +489,12 @@ func parseGitIgnoreRule(raw string) (gitIgnoreRule, bool, error) {
 	}, true, nil
 }
 
-func matchesGitIgnore(matchers []*gitIgnoreMatcher, candidate string, isDir bool) (bool, error) {
+func matchesGitIgnore(matchers []*gitIgnoreMatcher, candidate string, isDir bool) bool {
 	ignored := false
-	matched := false
 	for _, matcher := range matchers {
 		rel, err := filepath.Rel(matcher.baseDir, candidate)
 		if err != nil {
-			return false, err
+			continue
 		}
 		if rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 			continue
@@ -378,14 +505,10 @@ func matchesGitIgnore(matchers []*gitIgnoreMatcher, candidate string, isDir bool
 			if !rule.matches(rel, isDir) {
 				continue
 			}
-			matched = true
 			ignored = !rule.negated
 		}
 	}
-	if !matched {
-		return false, nil
-	}
-	return ignored, nil
+	return ignored
 }
 
 func (r gitIgnoreRule) matches(rel string, isDir bool) bool {

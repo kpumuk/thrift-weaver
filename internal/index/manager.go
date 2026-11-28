@@ -138,6 +138,11 @@ type Manager struct {
 	queueDepth   func() int
 
 	slots map[DocumentKey]*documentSlot
+	// scanIssues lists the entries the last successful rescan skipped; every
+	// published snapshot carries them in SnapshotIssues.
+	scanIssues []IndexDiagnostic
+	// scanErr holds the error of the last rescan, or nil after a success.
+	scanErr atomic.Pointer[error]
 
 	snapshot atomic.Pointer[WorkspaceSnapshot]
 }
@@ -258,21 +263,28 @@ func (m *Manager) RescanWorkspaceWithReason(ctx context.Context, reason RebuildR
 	start := time.Now()
 	result, err := scanWorkspace(ctx, m.roots, m.includeDirs, m.maxFiles, m.maxFileSize)
 	if err != nil {
+		m.scanErr.Store(&err)
 		return err
 	}
 	scanDuration := time.Since(start)
 
 	cached := m.cachedDiskStates()
-	next, err := m.summarizeScannedFiles(ctx, result.files, cached)
+	next, readIssues, err := m.summarizeScannedFiles(ctx, result.files, cached)
 	if err != nil {
+		m.scanErr.Store(&err)
 		return err
 	}
+	issues := slices.Concat(result.issues, readIssues)
+	sortDiagnostics(issues)
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.scanErr.Store(nil)
+	issuesChanged := !slices.Equal(m.scanIssues, issues)
+	m.scanIssues = issues
 	changed, fullRebuild := m.replaceDiskStatesLocked(next, diskSourceOpportunistic)
 	snapshot := m.snapshot.Load()
-	if len(changed) == 0 && snapshot != nil && snapshot.DiscoveryComplete {
+	if len(changed) == 0 && !issuesChanged && snapshot != nil && snapshot.DiscoveryComplete {
 		return nil
 	}
 	m.publishLocked(changed, fullRebuild || snapshot == nil, reason, scanDuration, rebuildStats{
@@ -691,7 +703,7 @@ func (m *Manager) publishLocked(changed []DocumentKey, fullRebuild bool, reason 
 	next := buildSnapshot(prev, baseDocs, changed, fullRebuild, resolverConfig{
 		roots:       slices.Clone(m.roots),
 		includeDirs: slices.Clone(m.includeDirs),
-	}, discoveryComplete)
+	}, discoveryComplete, m.scanIssues)
 	m.snapshot.Store(next)
 	scanDuration := time.Duration(0)
 	if stats.discoveredFiles > 0 {
@@ -730,7 +742,7 @@ func (m *Manager) sourceCountsLocked() (direct int, opportunistic int) {
 	return direct, opportunistic
 }
 
-func buildSnapshot(prev *WorkspaceSnapshot, baseDocs map[DocumentKey]*DocumentSummary, changed []DocumentKey, fullRebuild bool, cfg resolverConfig, discoveryComplete bool) *WorkspaceSnapshot {
+func buildSnapshot(prev *WorkspaceSnapshot, baseDocs map[DocumentKey]*DocumentSummary, changed []DocumentKey, fullRebuild bool, cfg resolverConfig, discoveryComplete bool, scanIssues []IndexDiagnostic) *WorkspaceSnapshot {
 	if fullRebuild || prev == nil {
 		changed = sortedDocumentKeys(baseDocs)
 	}
@@ -774,7 +786,8 @@ func buildSnapshot(prev *WorkspaceSnapshot, baseDocs map[DocumentKey]*DocumentSu
 
 	graph := buildIncludeGraph(docs)
 	refsByTarget := make(map[SymbolID][]ReferenceSiteID)
-	issues := make([]IndexDiagnostic, 0, 8)
+	issues := make([]IndexDiagnostic, 0, 8+len(scanIssues))
+	issues = append(issues, scanIssues...)
 	for _, key := range sortedDocumentKeys(docs) {
 		doc := docs[key]
 		if doc == nil {

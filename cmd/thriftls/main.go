@@ -21,6 +21,8 @@ func main() {
 
 type config struct {
 	workspaceIndexWorkers int
+	workspaceMaxFiles     int
+	workspaceMaxFileBytes int64
 	stdio                 bool
 }
 
@@ -31,6 +33,8 @@ func run(ctx context.Context, args []string, stdin io.Reader, stdout io.Writer, 
 	}
 	return lsp.NewServerWithOptions(lsp.Options{
 		WorkspaceIndexWorkers: cfg.workspaceIndexWorkers,
+		WorkspaceMaxFiles:     cfg.workspaceMaxFiles,
+		WorkspaceMaxFileBytes: cfg.workspaceMaxFileBytes,
 	}).Run(ctx, stdin, stdout)
 }
 
@@ -44,6 +48,18 @@ func parseConfig(args []string, stderr io.Writer) (config, error) {
 		0,
 		"number of parallel workspace index parse workers (0 = auto)",
 	)
+	fs.IntVar(
+		&cfg.workspaceMaxFiles,
+		"workspace-max-files",
+		0,
+		"maximum number of .thrift files workspace discovery indexes (0 = default 10000)",
+	)
+	fs.Int64Var(
+		&cfg.workspaceMaxFileBytes,
+		"workspace-max-file-bytes",
+		0,
+		"maximum size in bytes of a .thrift file workspace discovery indexes (0 = default 2 MiB)",
+	)
 	fs.BoolVar(
 		&cfg.stdio,
 		"stdio",
@@ -55,6 +71,12 @@ func parseConfig(args []string, stderr io.Writer) (config, error) {
 	}
 	if cfg.workspaceIndexWorkers < 0 {
 		return config{}, errors.New("--workspace-index-workers must be >= 0")
+	}
+	if cfg.workspaceMaxFiles < 0 {
+		return config{}, errors.New("--workspace-max-files must be >= 0")
+	}
+	if cfg.workspaceMaxFileBytes < 0 {
+		return config{}, errors.New("--workspace-max-file-bytes must be >= 0")
 	}
 	return cfg, nil
 }

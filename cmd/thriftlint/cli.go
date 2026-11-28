@@ -40,6 +40,10 @@ type cliOptions struct {
 	crossFile      string
 	workspaceRoots []string
 	includeDirs    []string
+	// maxFiles and maxFileBytes cap --cross-file workspace discovery;
+	// 0 keeps the index defaults.
+	maxFiles     int
+	maxFileBytes int64
 }
 
 type diagnosticJSON struct {
@@ -76,7 +80,7 @@ func run(ctx context.Context, stdin io.Reader, stdout, stderr io.Writer, args []
 	}
 	defer tree.Close()
 
-	diags, err := collectDiagnosticsWithWorkspace(ctx, tree, src, uri, opts)
+	diags, err := collectDiagnosticsWithWorkspace(ctx, tree, src, uri, opts, stderr)
 	if err != nil {
 		writef(stderr, "thriftlint: lint failed: %v\n", err)
 		return exitInternal
@@ -104,6 +108,8 @@ func parseArgs(args []string) (cliOptions, string, error) {
 	fs.StringVar(&opts.crossFile, "cross-file", "", "cross-file analysis mode: off|transitive|workspace")
 	fs.Var((*multiStringFlag)(&opts.workspaceRoots), "workspace-root", "workspace root used for cross-file analysis (repeatable)")
 	fs.Var((*multiStringFlag)(&opts.includeDirs), "include-dir", "include directory used for cross-file analysis (repeatable)")
+	fs.IntVar(&opts.maxFiles, "workspace-max-files", 0, "maximum number of .thrift files --cross-file workspace indexes (0 = default 10000)")
+	fs.Int64Var(&opts.maxFileBytes, "workspace-max-file-bytes", 0, "maximum size in bytes of a .thrift file --cross-file workspace indexes (0 = default 2 MiB)")
 
 	usage := cliUsage(fs)
 	if err := fs.Parse(args); err != nil {
@@ -118,6 +124,12 @@ func parseArgs(args []string) (cliOptions, string, error) {
 	}
 	if !isSupportedCrossFileMode(opts.crossFile) {
 		return cliOptions{}, usage, errors.New("--cross-file must be one of: off, transitive, workspace")
+	}
+	if opts.maxFiles < 0 {
+		return cliOptions{}, usage, errors.New("--workspace-max-files must be >= 0")
+	}
+	if opts.maxFileBytes < 0 {
+		return cliOptions{}, usage, errors.New("--workspace-max-file-bytes must be >= 0")
 	}
 
 	rest := fs.Args()
@@ -183,7 +195,7 @@ func collectDiagnostics(ctx context.Context, tree *syntax.Tree) ([]syntax.Diagno
 	return combined, nil
 }
 
-func collectDiagnosticsWithWorkspace(ctx context.Context, tree *syntax.Tree, src []byte, uri string, opts cliOptions) ([]syntax.Diagnostic, error) {
+func collectDiagnosticsWithWorkspace(ctx context.Context, tree *syntax.Tree, src []byte, uri string, opts cliOptions, stderr io.Writer) ([]syntax.Diagnostic, error) {
 	combined, err := collectDiagnostics(ctx, tree)
 	if err != nil {
 		return nil, err
@@ -192,7 +204,7 @@ func collectDiagnosticsWithWorkspace(ctx context.Context, tree *syntax.Tree, src
 		return combined, nil
 	}
 
-	workspaceDiags, err := collectWorkspaceDiagnostics(ctx, src, uri, opts)
+	workspaceDiags, err := collectWorkspaceDiagnostics(ctx, src, uri, opts, stderr)
 	if err != nil {
 		return nil, err
 	}
@@ -201,10 +213,16 @@ func collectDiagnosticsWithWorkspace(ctx context.Context, tree *syntax.Tree, src
 	return combined, nil
 }
 
-func collectWorkspaceDiagnostics(ctx context.Context, src []byte, uri string, opts cliOptions) ([]syntax.Diagnostic, error) {
+func collectWorkspaceDiagnostics(ctx context.Context, src []byte, uri string, opts cliOptions, stderr io.Writer) ([]syntax.Diagnostic, error) {
 	view, err := workspaceViewForInput(ctx, src, uri, opts)
 	if err != nil || view == nil {
 		return nil, err
+	}
+	// Workspace discovery skips entries it cannot index; say which and why.
+	for _, issue := range view.Snapshot.SnapshotIssues {
+		if issue.Code == index.DiagnosticDiscoveryCoverageGap || issue.Code == index.DiagnosticDiscoveryEntrySkipped {
+			writef(stderr, "thriftlint: warning: %s\n", issue.Message)
+		}
 	}
 	return defaultLintRunner.RunWithWorkspace(ctx, view)
 }
@@ -218,6 +236,8 @@ func workspaceViewForInput(ctx context.Context, src []byte, uri string, opts cli
 	manager := index.NewManager(index.Options{
 		WorkspaceRoots: roots,
 		IncludeDirs:    opts.includeDirs,
+		MaxFiles:       opts.maxFiles,
+		MaxFileBytes:   opts.maxFileBytes,
 	})
 	defer manager.Close()
 
