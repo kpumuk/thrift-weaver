@@ -27,7 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - Renaming a symbol that is used in files that are not open no longer fails with "Unknown workspace edit change received".
 - Files that start with a UTF-8 byte order mark no longer report an unsupported character at 1:1, and formatting keeps the single BOM instead of adding another BOM and a space each time.
 - `thriftls` now indexes each workspace folder itself instead of its parent directory, so workspace symbols and rename edits no longer reach sibling projects, and removing one of two sibling folders no longer closes the workspace.
-- Formatting (including format on save and Format Selection) no longer rewrites a file that has syntax errors, which could insert commas, join separate tokens, or turn code into a comment; it now leaves the file unchanged and shows a "Request textDocument/formatting failed" error until the syntax errors are fixed.
+- Formatting (including format on save and Format Selection) no longer rewrites a file that has syntax errors, which could insert commas, join separate tokens, or turn code into a comment; it now leaves the file unchanged until the syntax errors are fixed, and logs that formatting was skipped to the "Weaver for Apache Thrift" output channel without showing an error notification.
 - One bad entry in the workspace, such as a `.thrift` file over 2 MiB or a dangling symlink, no longer stops workspace discovery and leaves find references and rename failing with "workspace discovery incomplete"; `thriftls` skips the entry and logs why, find references answers over the indexed files, and rename is refused with an error naming the entry when a skipped file could hold references.
 
 ### Security
