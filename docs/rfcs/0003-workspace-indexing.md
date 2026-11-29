@@ -717,6 +717,7 @@ Protocol rules:
 - `textDocument/references` and `textDocument/rename` may return `RequestFailed` with an explicit "workspace discovery incomplete" reason until exact coverage is available
 - `workspace/symbol` searches the currently loaded graph and may widen results as opportunistic discovery progresses
 - stale, incomplete, or blocked rename operations return `RequestFailed` with a concrete reason
+- `workspace/symbol`, `textDocument/definition`, and `textDocument/references` leave out results in a closed indexed file that can no longer be read from disk, such as one deleted before its watcher event, and log a warning; `textDocument/rename` fails instead, because a workspace edit without that file would leave broken references
 - `textDocument/references` and `textDocument/rename` failures for incomplete coverage name the failed scan's error, and `textDocument/rename` failures name the skipped coverage-gap files, in the `RequestFailed` message
 - `thriftls` accepts `--workspace-max-files` and `--workspace-max-file-bytes` to set `MaxFiles` and `MaxFileBytes`; `0` keeps the default, and editor clients may surface them as settings
 - `workspace/didChangeWatchedFiles` events refresh affected loaded URIs without triggering whole-workspace discovery by default

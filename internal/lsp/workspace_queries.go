@@ -82,16 +82,24 @@ func (s *Server) WorkspaceSymbols(ctx context.Context, p WorkspaceSymbolParams) 
 		return nil, err
 	}
 
+	locations := make([]index.Location, len(symbols))
+	for i, symbol := range symbols {
+		locations[i] = index.Location{URI: symbol.URI, Span: symbol.Span}
+	}
+	mapped, readable, err := s.mapIndexLocations(locations)
+	if err != nil {
+		return nil, fmt.Errorf("workspace symbols: %w", err)
+	}
+
 	out := make([]SymbolInformation, 0, len(symbols))
-	for _, symbol := range symbols {
-		location, err := s.lspLocationFromIndexLocation(index.Location{URI: symbol.URI, Span: symbol.Span})
-		if err != nil {
-			return nil, fmt.Errorf("workspace symbol %s: %w", symbol.Name, err)
+	for i, symbol := range symbols {
+		if !readable[i] {
+			continue
 		}
 		out = append(out, SymbolInformation{
 			Name:          symbol.Name,
 			Kind:          lspSymbolKindForIndexKind(symbol.Kind),
-			Location:      location,
+			Location:      mapped[i],
 			ContainerName: symbol.ContainerName,
 		})
 	}
@@ -165,16 +173,58 @@ func (s *Server) queryWorkspaceLocations(ctx context.Context, uri string, pos Po
 	return s.lspLocationsFromIndexLocations(locations)
 }
 
+// lspLocationsFromIndexLocations maps navigation results to LSP locations,
+// leaving out the ones in files that can no longer be read.
 func (s *Server) lspLocationsFromIndexLocations(locations []index.Location) ([]Location, error) {
-	out := make([]Location, 0, len(locations))
-	for _, location := range locations {
-		mapped, err := s.lspLocationFromIndexLocation(location)
-		if err != nil {
-			return nil, err
+	mapped, readable, err := s.mapIndexLocations(locations)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]Location, 0, len(mapped))
+	for i, location := range mapped {
+		if readable[i] {
+			out = append(out, location)
 		}
-		out = append(out, mapped)
 	}
 	return out, nil
+}
+
+// mapIndexLocations maps locations to LSP locations in input order. It works
+// through one file at a time, so each closed file is read once and only one
+// file's source is held at a time. readable[i] is false when the file of
+// locations[i] can no longer be read, such as a closed file deleted from disk
+// before the watcher reported it.
+func (s *Server) mapIndexLocations(locations []index.Location) (mapped []Location, readable []bool, err error) {
+	var uris []string
+	byURI := make(map[string][]int)
+	for i, location := range locations {
+		if _, ok := byURI[location.URI]; !ok {
+			uris = append(uris, location.URI)
+		}
+		byURI[location.URI] = append(byURI[location.URI], i)
+	}
+
+	mapped = make([]Location, len(locations))
+	readable = make([]bool, len(locations))
+	for _, uri := range uris {
+		li, err := s.lineIndexForDocumentURI(uri)
+		if errors.Is(err, errUnreadableDocument) {
+			_ = s.writeLogMessage(MessageTypeWarning, "skipping results in "+uri+": "+err.Error())
+			continue
+		}
+		if err != nil {
+			return nil, nil, err
+		}
+		for _, i := range byURI[uri] {
+			rng, err := lspRangeFromSpan(li, locations[i].Span)
+			if err != nil {
+				return nil, nil, fmt.Errorf("%s: %w", uri, err)
+			}
+			mapped[i] = Location{URI: uri, Range: rng}
+			readable[i] = true
+		}
+	}
+	return mapped, readable, nil
 }
 
 func (s *Server) lspLocationFromIndexLocation(location index.Location) (Location, error) {
@@ -189,6 +239,11 @@ func (s *Server) lspLocationFromIndexLocation(location index.Location) (Location
 	return Location{URI: location.URI, Range: rng}, nil
 }
 
+// errUnreadableDocument marks a closed document whose file cannot be read.
+var errUnreadableDocument = errors.New("document file cannot be read")
+
+// lineIndexForDocumentURI returns the line index of the open document's
+// latest snapshot, or of the file on disk when the document is closed.
 func (s *Server) lineIndexForDocumentURI(uri string) (*itext.LineIndex, error) {
 	if s != nil {
 		snap, err := s.latestSnapshot(uri)
@@ -206,7 +261,7 @@ func (s *Server) lineIndexForDocumentURI(uri string) (*itext.LineIndex, error) {
 	}
 	src, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: %w", errUnreadableDocument, err)
 	}
 	return itext.NewLineIndex(src), nil
 }
