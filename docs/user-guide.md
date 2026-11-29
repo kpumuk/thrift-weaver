@@ -283,7 +283,7 @@ code --install-extension thrift-weaver-vscode-<version>.vsix --force
 
 Current behavior:
 - when `thrift.server.path` points to an existing file, the extension runs that binary and makes no managed-install requests (no manifest check, no download)
-- when `thrift.server.path` is empty, managed install (enabled by default) downloads/installs `thriftls` using the configured manifest
+- when `thrift.server.path` is empty, managed install (enabled by default) downloads/installs `thriftls` using the configured manifest; once installed, it checks the manifest for a new `thriftls` at most once a day (all VS Code windows share the check), or at once after `thrift.managedInstall.manifestUrl` changes
 - when `thrift.server.path` is set but no file exists there, the extension shows a warning naming the path and uses managed install if it is enabled
 - if neither an existing `thrift.server.path` nor managed install yields a server, the extension shows an actionable warning/error
 - the `Weaver for Apache Thrift` output channel logs which binary started and why (`source=external` or `source=managed`)
@@ -353,7 +353,8 @@ Managed behavior:
 - extension downloads a matching `thriftls` binary on demand
 - selects artifact via `thriftls-manifest.json`
 - verifies SHA-256 checksum before install
-- preserves last-known-good binary on failed update
+- checks for a new release at most once every 24 hours while a binary is installed
+- preserves last-known-good binary on failed update; a download that fails its checksum shows a notification, and other failed updates are logged in the output channel
 - runs only when `thrift.server.path` is empty or names a file that does not exist
 
 Release pipeline support already exists:

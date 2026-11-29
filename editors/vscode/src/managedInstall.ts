@@ -25,7 +25,20 @@ export type ManagedInstallDeps = {
   fetchBytes?: (url: string) => Promise<Uint8Array>;
   log?: (message: string) => void;
   warn?: (message: string) => void;
+  // Shows a message to the user. Called only when a downloaded archive fails
+  // its checksum and the installed binary is kept; every other failed update
+  // goes to warn alone.
+  notify?: (message: string) => void;
+  // Milliseconds since the epoch; tests replace it to move past the daily check.
+  now?: () => number;
 };
+
+// Thrown when a downloaded archive does not match its manifest checksum.
+export class ManagedInstallChecksumError extends Error {
+  constructor(readonly filename: string) {
+    super(`managed install checksum mismatch for ${filename}`);
+  }
+}
 
 type RawManifest = {
   schema_version: number;
@@ -61,6 +74,8 @@ export type ManifestPlatformItem = {
 
 const managedRootDir = 'managed-thriftls';
 const installMetadataFile = 'install.json';
+const lastCheckFile = 'last-check.json';
+const updateCheckIntervalMs = 24 * 60 * 60 * 1000;
 const installLockDir = 'install.lock';
 const staleInstallLockMs = 30_000;
 const installLockRetryMs = 20;
@@ -72,6 +87,14 @@ type InstallMetadata = {
   os: string;
   arch: string;
   sha256: string;
+};
+
+// Recorded in the managed root, which every window shares, when a check
+// reaches a verdict on the manifest at manifestURL, so the windows share one
+// check a day.
+type LastCheck = {
+  manifestURL: string;
+  checkedAt: string;
 };
 
 export function parseManifestJSON(jsonText: string): Manifest {
@@ -201,9 +224,28 @@ export async function installManagedThriftls(
   const binaryName = platform.os === 'windows' ? 'thriftls.exe' : 'thriftls';
   const currentDir = path.join(managedRoot, 'current');
   const currentBinary = path.join(currentDir, binaryName);
+  const now = deps.now ?? Date.now;
+  const recordCheck = async (): Promise<void> => {
+    try {
+      await writeLastCheck(managedRoot, { manifestURL: config.manifestURL, checkedAt: new Date(now()).toISOString() });
+    } catch (err) {
+      warn(`managed-install: could not record the update check: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
 
   try {
     await restoreInterruptedUpdate(managedRoot);
+    const installed = await pathExists(currentBinary);
+    const lastCheck = installed ? await readLastCheck(managedRoot) : undefined;
+    const checkReason = installed ? updateCheckReason(lastCheck, config.manifestURL, now()) : 'no managed thriftls is installed';
+    if (checkReason === undefined) {
+      log(
+        `managed-install: skipped the update check: the last one was at ${lastCheck?.checkedAt}, less than 24 hours ago; using installed ${currentBinary}`,
+      );
+      return currentBinary;
+    }
+    log(`managed-install: checking ${config.manifestURL} for thriftls: ${checkReason}`);
+
     const manifestRaw = await fetchBytes(config.manifestURL);
     const manifest = parseManifestJSON(bytesToUTF8(manifestRaw));
     const artifact = selectPlatformArtifact(manifest, platform);
@@ -214,22 +256,83 @@ export async function installManagedThriftls(
       sha256: artifact.sha256,
     };
 
-    if ((await pathExists(currentBinary)) && sameInstall(await readInstallMetadata(currentDir), wanted)) {
+    if (installed && sameInstall(await readInstallMetadata(currentDir), wanted)) {
       log(`managed-install: thriftls ${manifest.version} is already installed`);
+      await recordCheck();
       return currentBinary;
     }
 
     log(`managed-install: selected ${artifact.filename} for ${platform.os}/${platform.arch}`);
     await downloadAndInstall(fetchBytes, artifact, wanted, managedRoot, binaryName, config.failAfterBackupForTest === true);
+    await recordCheck();
     return currentBinary;
   } catch (err) {
+    // A rejected archive counts as a check, so the same archive is not
+    // downloaded and reported again until the next daily check.
+    const mismatch = err instanceof ManagedInstallChecksumError;
+    if (mismatch) {
+      await recordCheck();
+    }
     // A failed check or update must not take away a working server: fall back
     // to the last-known-good binary when there is one.
     if (!(await pathExists(currentBinary))) {
       throw err;
     }
     warn(`managed-install: update failed (${err instanceof Error ? err.message : String(err)}); using installed ${currentBinary}`);
+    if (mismatch) {
+      const installedVersion = (await readInstallMetadata(currentDir))?.version;
+      deps.notify?.(
+        `The downloaded thriftls archive ${err.filename} does not match its manifest checksum and was not installed. Keeping the installed thriftls${
+          typeof installedVersion === 'string' ? ` ${installedVersion}` : ''
+        }.`,
+      );
+    }
     return currentBinary;
+  }
+}
+
+// Returns why the manifest must be fetched, or undefined when the last check
+// of this manifest URL is less than updateCheckIntervalMs old.
+function updateCheckReason(last: LastCheck | undefined, manifestURL: string, now: number): string | undefined {
+  if (last === undefined) {
+    return 'no earlier update check is recorded';
+  }
+  if (last.manifestURL !== manifestURL) {
+    return 'thrift.managedInstall.manifestUrl changed since the last check';
+  }
+  const checkedAt = Date.parse(last.checkedAt);
+  if (!Number.isFinite(checkedAt) || checkedAt > now) {
+    return `the recorded last check time (${last.checkedAt}) is not in the past`;
+  }
+  if (now - checkedAt >= updateCheckIntervalMs) {
+    return `the last check was at ${last.checkedAt}, more than 24 hours ago`;
+  }
+  return undefined;
+}
+
+async function readLastCheck(managedRoot: string): Promise<LastCheck | undefined> {
+  try {
+    const parsed = JSON.parse(await fs.readFile(path.join(managedRoot, lastCheckFile), 'utf8')) as Partial<LastCheck> | null;
+    if (typeof parsed?.manifestURL === 'string' && typeof parsed.checkedAt === 'string') {
+      return { manifestURL: parsed.manifestURL, checkedAt: parsed.checkedAt };
+    }
+  } catch {
+    // A missing or torn record only means the next start checks again.
+  }
+  return undefined;
+}
+
+// Written to a unique file and renamed into place, so a window reading the
+// record never sees one half written by another window.
+async function writeLastCheck(managedRoot: string, record: LastCheck): Promise<void> {
+  await fs.mkdir(managedRoot, { recursive: true });
+  const target = path.join(managedRoot, lastCheckFile);
+  const temp = `${target}.${crypto.randomUUID()}.tmp`;
+  try {
+    await fs.writeFile(temp, `${JSON.stringify(record)}\n`);
+    await fs.rename(temp, target);
+  } finally {
+    await fs.rm(temp, { force: true });
   }
 }
 
@@ -250,7 +353,7 @@ async function downloadAndInstall(
 
   const actualSHA = sha256Hex(archiveBytes);
   if (actualSHA !== artifact.sha256) {
-    throw new Error(`managed install checksum mismatch for ${artifact.filename}`);
+    throw new ManagedInstallChecksumError(artifact.filename);
   }
 
   const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'thrift-weaver-install-'));

@@ -50,7 +50,7 @@ code --install-extension thrift-weaver-vscode-<version>.vsix --force
 3. If setup fails, set `thrift.server.path` to your local `thriftls` binary.
 
 > [!IMPORTANT]
-> Managed install is on by default. The extension downloads a matching `thriftls` binary and checks its SHA-256 hash.
+> Managed install is on by default. The extension downloads a matching `thriftls` binary and checks its SHA-256 hash. Once installed, it checks for a new `thriftls` at most once a day.
 > When `thrift.server.path` points to an existing file, the extension runs that binary instead and skips managed install.
 
 ## Features
@@ -109,10 +109,12 @@ Main settings:
 
 Managed install flow:
 
-1. Download manifest.
+1. Download manifest (at most once a day once `thriftls` is installed, or at once after the manifest URL changes).
 2. Pick your platform artifact.
 3. Download and verify hash.
 4. Install with rollback.
+
+If a download fails its hash check, you see a notification and the installed `thriftls` keeps running. Other failed updates keep the installed `thriftls` and are logged in the `Weaver for Apache Thrift` output channel.
 
 > [!WARNING]
 > Non-HTTPS URLs are blocked unless `thrift.managedInstall.allowInsecureHttp` is set to `true`.

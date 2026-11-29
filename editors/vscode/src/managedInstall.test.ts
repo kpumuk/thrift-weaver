@@ -304,6 +304,19 @@ async function fakeReleaseServer(initial: Release) {
   };
 }
 
+const hourMs = 60 * 60 * 1000;
+
+// A clock the tests move by hand, so the daily update check needs no sleeping.
+function fakeClock() {
+  let now = Date.parse('2026-11-29T12:00:00Z');
+  return {
+    now: () => now,
+    advance(ms: number): void {
+      now += ms;
+    },
+  };
+}
+
 async function withStorage(fn: (storageDir: string) => Promise<void>): Promise<void> {
   const storageDir = await fs.mkdtemp(path.join(os.tmpdir(), 'thrift-weaver-test-install-reuse-'));
   try {
@@ -313,23 +326,41 @@ async function withStorage(fn: (storageDir: string) => Promise<void>): Promise<v
   }
 }
 
+// Installs with an injected clock and records every warning and notification,
+// as the extension would see them.
+function installer(server: Awaited<ReturnType<typeof fakeReleaseServer>>, storageDir: string, clock = fakeClock()) {
+  const warnings: string[] = [];
+  const notifications: string[] = [];
+  const logs: string[] = [];
+  const install = () =>
+    installManagedThriftls(
+      { manifestURL: server.manifestURL, storageDir, platform: { os: 'linux', arch: 'amd64' } },
+      {
+        fetchBytes: (url) => server.fetchBytes(url),
+        log: (message) => logs.push(message),
+        warn: (message) => warnings.push(message),
+        notify: (message) => notifications.push(message),
+        now: clock.now,
+      },
+    );
+  return { install, clock, warnings, notifications, logs };
+}
+
 test('installManagedThriftls reuses the installed version and downloads only a new one', async () => {
   await withStorage(async (storageDir) => {
     const server = await fakeReleaseServer({ version: '1.0.0', binaryContents: '#!/bin/sh\necho v1\n' });
-    const install = () =>
-      installManagedThriftls(
-        { manifestURL: server.manifestURL, storageDir, platform: { os: 'linux', arch: 'amd64' } },
-        { fetchBytes: (url) => server.fetchBytes(url) },
-      );
+    const { install, clock } = installer(server, storageDir);
 
     const first = await install();
     assert.equal(server.fetched.length, 2);
 
+    clock.advance(25 * hourMs);
     server.fetched.length = 0;
     const second = await install();
     assert.equal(second, first);
     assert.deepEqual(server.fetched, [server.manifestURL]);
 
+    clock.advance(25 * hourMs);
     server.fetched.length = 0;
     await server.publish({ version: '1.0.1', binaryContents: '#!/bin/sh\necho v2\n' });
     const third = await install();
@@ -338,19 +369,82 @@ test('installManagedThriftls reuses the installed version and downloads only a n
     assert.match(await fs.readFile(third, 'utf8'), /echo v2/);
 
     const managedEntries = await fs.readdir(path.join(storageDir, 'managed-thriftls'));
-    assert.deepEqual(managedEntries, ['current']);
+    assert.deepEqual(managedEntries.sort(), ['current', 'last-check.json']);
+  });
+});
+
+test('installManagedThriftls checks for an update at most once a day while a binary is installed', async () => {
+  await withStorage(async (storageDir) => {
+    const server = await fakeReleaseServer({ version: '1.0.0', binaryContents: '#!/bin/sh\necho v1\n' });
+    const { install, clock, logs } = installer(server, storageDir);
+    const installed = await install();
+
+    // A release published within the 24 hours is not seen, and no request is made.
+    await server.publish({ version: '1.0.1', binaryContents: '#!/bin/sh\necho v2\n' });
+    server.fetched.length = 0;
+    logs.length = 0;
+    clock.advance(23 * hourMs);
+    assert.equal(await install(), installed);
+    assert.deepEqual(server.fetched, []);
+    assert.match(await fs.readFile(installed, 'utf8'), /echo v1/);
+    assert.equal(logs.length, 1);
+    assert.match(logs[0], /skipped the update check: the last one was at 2026-11-29T12:00:00.000Z, less than 24 hours ago/);
+
+    // Just past 24 hours after the last successful check, the next start checks and updates.
+    logs.length = 0;
+    clock.advance(hourMs);
+    assert.equal(await install(), installed);
+    assert.equal(server.fetched.length, 2);
+    assert.match(await fs.readFile(installed, 'utf8'), /echo v2/);
+    assert.match(logs[0], /checking .* for thriftls: the last check was at 2026-11-29T12:00:00.000Z, more than 24 hours ago/);
+
+    // That check starts a new 24 hours.
+    server.fetched.length = 0;
+    clock.advance(hourMs);
+    await install();
+    assert.deepEqual(server.fetched, []);
+  });
+});
+
+test('installManagedThriftls always checks when no binary is installed', async () => {
+  await withStorage(async (storageDir) => {
+    const server = await fakeReleaseServer({ version: '1.0.0', binaryContents: '#!/bin/sh\necho v1\n' });
+    const { install, logs } = installer(server, storageDir);
+    const installed = await install();
+
+    // A fresh check is recorded, but the binary is gone: install again at once.
+    await fs.rm(path.join(storageDir, 'managed-thriftls', 'current'), { recursive: true });
+    server.fetched.length = 0;
+    logs.length = 0;
+    assert.equal(await install(), installed);
+    assert.equal(server.fetched.length, 2);
+    assert.match(logs[0], /checking .* for thriftls: no managed thriftls is installed/);
+    assert.match(await fs.readFile(installed, 'utf8'), /echo v1/);
+  });
+});
+
+test('installManagedThriftls checks at once when the manifest URL changes', async () => {
+  await withStorage(async (storageDir) => {
+    const server = await fakeReleaseServer({ version: '1.0.0', binaryContents: '#!/bin/sh\necho v1\n' });
+    const clock = fakeClock();
+    await installer(server, storageDir, clock).install();
+    const managedRoot = path.join(storageDir, 'managed-thriftls');
+    const record = JSON.parse(await fs.readFile(path.join(managedRoot, 'last-check.json'), 'utf8'));
+    record.manifestURL = 'https://mirror.example.invalid/manifest.json';
+    await fs.writeFile(path.join(managedRoot, 'last-check.json'), JSON.stringify(record));
+
+    const { install, logs } = installer(server, storageDir, clock);
+    server.fetched.length = 0;
+    await install();
+    assert.deepEqual(server.fetched, [server.manifestURL]);
+    assert.match(logs[0], /manifestUrl changed since the last check/);
   });
 });
 
 test('installManagedThriftls falls back to the installed binary when the update cannot be fetched', async () => {
   await withStorage(async (storageDir) => {
     const server = await fakeReleaseServer({ version: '1.0.0', binaryContents: '#!/bin/sh\necho v1\n' });
-    const warnings: string[] = [];
-    const install = () =>
-      installManagedThriftls(
-        { manifestURL: server.manifestURL, storageDir, platform: { os: 'linux', arch: 'amd64' } },
-        { fetchBytes: (url) => server.fetchBytes(url), warn: (message) => warnings.push(message) },
-      );
+    const { install, clock, warnings, notifications } = installer(server, storageDir);
 
     server.setOffline(true);
     await assert.rejects(install(), /ENOTFOUND/);
@@ -359,61 +453,99 @@ test('installManagedThriftls falls back to the installed binary when the update 
     server.setOffline(false);
     const installed = await install();
 
+    clock.advance(25 * hourMs);
     server.setOffline(true);
     assert.equal(await install(), installed);
     assert.match(await fs.readFile(installed, 'utf8'), /echo v1/);
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /ENOTFOUND/);
+    // A network failure stays in the log.
+    assert.deepEqual(notifications, []);
+
+    // It does not start the 24 hours: the next start tries again.
+    server.fetched.length = 0;
+    server.setOffline(false);
+    clock.advance(hourMs);
+    await install();
+    assert.deepEqual(server.fetched, [server.manifestURL]);
   });
 });
 
-test('installManagedThriftls keeps the installed binary when a new archive fails its checksum', async () => {
+test('installManagedThriftls logs other failed updates without a notification', async () => {
   await withStorage(async (storageDir) => {
     const server = await fakeReleaseServer({ version: '1.0.0', binaryContents: '#!/bin/sh\necho v1\n' });
-    const warnings: string[] = [];
-    const install = () =>
-      installManagedThriftls(
-        { manifestURL: server.manifestURL, storageDir, platform: { os: 'linux', arch: 'amd64' } },
-        { fetchBytes: (url) => server.fetchBytes(url), warn: (message) => warnings.push(message) },
-      );
+    const { install, clock, warnings, notifications } = installer(server, storageDir);
+    const installed = await install();
+
+    // A bad manifest.
+    clock.advance(25 * hourMs);
+    const fetchBroken = installManagedThriftls(
+      { manifestURL: server.manifestURL, storageDir, platform: { os: 'linux', arch: 'amd64' } },
+      {
+        fetchBytes: async () => Buffer.from('{not json', 'utf8'),
+        warn: (message) => warnings.push(message),
+        notify: (message) => notifications.push(message),
+        now: clock.now,
+      },
+    );
+    assert.equal(await fetchBroken, installed);
+    assert.equal(warnings.length, 1);
+    assert.match(warnings[0], /invalid managed-install manifest JSON/);
+    assert.deepEqual(notifications, []);
+  });
+});
+
+test('installManagedThriftls keeps the installed binary and notifies when a new archive fails its checksum', async () => {
+  await withStorage(async (storageDir) => {
+    const server = await fakeReleaseServer({ version: '1.0.0', binaryContents: '#!/bin/sh\necho v1\n' });
+    const { install, clock, warnings, notifications } = installer(server, storageDir);
 
     const installed = await install();
     await server.publish({ version: '1.0.1', binaryContents: '#!/bin/sh\necho evil\n', manifestSHA: '0'.repeat(64) });
 
+    clock.advance(25 * hourMs);
     assert.equal(await install(), installed);
     assert.match(await fs.readFile(installed, 'utf8'), /echo v1/);
     assert.equal(warnings.length, 1);
     assert.match(warnings[0], /checksum mismatch/);
+    assert.equal(notifications.length, 1);
+    assert.match(notifications[0], /thriftls_1\.0\.1_linux_amd64\.tar\.gz does not match its manifest checksum/);
+    assert.match(notifications[0], /Keeping the installed thriftls 1\.0\.0\./);
 
-    // The rejected release must not be recorded as installed: the next start
-    // tries the download again instead of trusting the old binary as 1.0.1.
+    // The mismatch counts as the day's check: no repeat download or notification.
     server.fetched.length = 0;
+    clock.advance(hourMs);
+    await install();
+    assert.deepEqual(server.fetched, []);
+    assert.equal(notifications.length, 1);
+
+    // The rejected release must not be recorded as installed: the next daily
+    // check tries the download again instead of trusting the old binary as 1.0.1.
+    clock.advance(24 * hourMs);
     await install();
     assert.equal(server.fetched.length, 2);
+    assert.equal(notifications.length, 2);
+    assert.match(await fs.readFile(installed, 'utf8'), /echo v1/);
   });
 });
 
 test('installManagedThriftls lets two windows update the same storage at once', async () => {
   await withStorage(async (storageDir) => {
     const server = await fakeReleaseServer({ version: '1.0.0', binaryContents: '#!/bin/sh\necho v1\n' });
-    const warnings: string[] = [];
-    const install = () =>
-      installManagedThriftls(
-        { manifestURL: server.manifestURL, storageDir, platform: { os: 'linux', arch: 'amd64' } },
-        { fetchBytes: (url) => server.fetchBytes(url), warn: (message) => warnings.push(message) },
-      );
+    const { install, clock, warnings } = installer(server, storageDir);
     await install();
     await server.publish({ version: '1.0.1', binaryContents: '#!/bin/sh\necho v2\n' });
 
     // Each VS Code window installs from its own extension host; their file
     // operations interleave just like these concurrent calls do.
     for (let round = 0; round < 5; round++) {
+      clock.advance(25 * hourMs);
       const installed = await Promise.all([install(), install(), install()]);
       for (const binary of installed) {
         assert.match(await fs.readFile(binary, 'utf8'), /echo v2/);
       }
       assert.deepEqual(warnings, []);
-      assert.deepEqual(await fs.readdir(path.join(storageDir, 'managed-thriftls')), ['current']);
+      assert.deepEqual((await fs.readdir(path.join(storageDir, 'managed-thriftls'))).sort(), ['current', 'last-check.json']);
       await server.publish({ version: `1.0.${round + 2}`, binaryContents: '#!/bin/sh\necho v2\n' });
     }
   });
@@ -433,29 +565,32 @@ test('installManagedThriftls takes over a lock left by a window that died during
     );
 
     assert.match(await fs.readFile(installed, 'utf8'), /echo v1/);
-    assert.deepEqual(await fs.readdir(path.join(storageDir, 'managed-thriftls')), ['current']);
+    assert.deepEqual((await fs.readdir(path.join(storageDir, 'managed-thriftls'))).sort(), ['current', 'last-check.json']);
   });
 });
 
 test('installManagedThriftls restores the backup left by a window that died mid-update', async () => {
   await withStorage(async (storageDir) => {
     const server = await fakeReleaseServer({ version: '1.0.0', binaryContents: '#!/bin/sh\necho v1\n' });
-    const warnings: string[] = [];
-    const install = () =>
-      installManagedThriftls(
-        { manifestURL: server.manifestURL, storageDir, platform: { os: 'linux', arch: 'amd64' } },
-        { fetchBytes: (url) => server.fetchBytes(url), warn: (message) => warnings.push(message) },
-      );
+    const { install, clock, warnings } = installer(server, storageDir);
     const installed = await install();
     const managedRoot = path.join(storageDir, 'managed-thriftls');
     await fs.rename(path.join(managedRoot, 'current'), path.join(managedRoot, 'backup'));
 
-    // Offline, the restored binary is the only one there is.
+    // Within the 24 hours, the restored binary runs without a check.
+    server.fetched.length = 0;
+    assert.equal(await install(), installed);
+    assert.deepEqual(server.fetched, []);
+    assert.deepEqual((await fs.readdir(managedRoot)).sort(), ['current', 'last-check.json']);
+
+    // Offline after the 24 hours, the restored binary is the only one there is.
+    await fs.rename(path.join(managedRoot, 'current'), path.join(managedRoot, 'backup'));
+    clock.advance(25 * hourMs);
     server.setOffline(true);
     assert.equal(await install(), installed);
     assert.match(await fs.readFile(installed, 'utf8'), /echo v1/);
     assert.equal(warnings.length, 1);
-    assert.deepEqual(await fs.readdir(managedRoot), ['current']);
+    assert.deepEqual((await fs.readdir(managedRoot)).sort(), ['current', 'last-check.json']);
 
     // Online with the same release, the restored install is reused.
     server.setOffline(false);
@@ -463,7 +598,7 @@ test('installManagedThriftls restores the backup left by a window that died mid-
     server.fetched.length = 0;
     assert.equal(await install(), installed);
     assert.deepEqual(server.fetched, [server.manifestURL]);
-    assert.deepEqual(await fs.readdir(managedRoot), ['current']);
+    assert.deepEqual((await fs.readdir(managedRoot)).sort(), ['current', 'last-check.json']);
   });
 });
 

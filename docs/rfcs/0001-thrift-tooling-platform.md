@@ -892,13 +892,23 @@ Managed install contract (normative v1):
   - file size (bytes)
 - Default managed manifest/download endpoints must use HTTPS; non-HTTPS endpoints are allowed only via explicit user override for development or air-gapped mirrors.
 - Extension verifies checksum before install and rejects mismatches.
+- Update checks are daily:
+  - when no managed binary is installed, every start fetches the manifest and installs
+  - when a managed binary is installed, a start fetches the manifest only if the last recorded check is at least 24 hours old, the recorded check was for a different manifest URL, or no check is recorded; otherwise it starts the installed binary with no network request
+  - the time of the last check is recorded in a file in the shared managed-install directory, so all VS Code windows using that storage share one daily check
+  - a check is recorded when the manifest was fetched and the installed binary was either current or replaced, or when a downloaded archive failed its checksum; a failed manifest fetch, an invalid manifest, or a failed download or extraction records nothing, so the next start tries again
+  - the extension logs whether each start checked for an update or skipped the check, and why
+- Failed updates with a managed binary installed keep that binary:
+  - a checksum mismatch shows one notification that names the archive and says the installed version is kept; the mismatched archive is never activated
+  - every other failed update (network error, invalid manifest, extraction error) is logged as a warning with no notification
+  - the notification does not hold up starting the installed binary
 - Install/update is atomic:
   - download to temp file
   - verify checksum
   - replace managed binary via atomic rename where supported
   - preserve last-known-good binary for rollback on failed update
 - Archive extraction (if used) must reject path traversal entries and unexpected file layouts.
-- Extension must clearly surface offline/download/verification errors and point users to the `thrift.server.path` override.
+- When no managed binary is installed, the extension must clearly surface offline/download/verification errors, say that no server could be started, and point users to the `thrift.server.path` override.
 - Artifact signing/provenance verification (e.g., signatures/attestations) is recommended and may be added before beta if release automation is ready; v1 minimum requirement is checksum verification.
 
 Tradeoffs:
