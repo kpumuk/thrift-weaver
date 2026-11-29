@@ -114,6 +114,8 @@ async function startLanguageClient(context: vscode.ExtensionContext, reason: str
           {
             log: (message) => logInfo(message),
             warn: (message) => logWarn(message),
+            // Not awaited: the notification must not hold up starting the installed server.
+            notify: (message) => void vscode.window.showWarningMessage(`Weaver for Apache Thrift: ${message}`),
           },
         ),
     },
@@ -284,7 +286,7 @@ async function notifyManagedInstallFailure(message: string, missingPath: string 
       ? `No file exists at the configured thrift.server.path (${missingPath}); set it to an existing thriftls binary.`
       : 'Set thrift.server.path to a thriftls binary to use your own build instead.';
   const action = await vscode.window.showErrorMessage(
-    `Weaver for Apache Thrift: managed thriftls install failed: ${message}. ${pathHint}`,
+    `Weaver for Apache Thrift: managed thriftls install failed: ${message}. No language server could be started. ${pathHint}`,
     openSettingsAction,
   );
   await maybeOpenThriftServerPathSettings(action);
