@@ -33,6 +33,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - One bad entry in the workspace, such as a `.thrift` file over 2 MiB or a dangling symlink, no longer stops workspace discovery and leaves find references and rename failing with "workspace discovery incomplete"; `thriftls` skips the entry and logs why, find references answers over the indexed files, and rename is refused with an error naming the entry when a skipped file could hold references.
 - Formatting keeps a comment at the end of an `include`, `const`, `typedef` or other top-level declaration on that line, instead of moving it above the next declaration, where it read as that declaration's documentation.
 - Duplicate field ID diagnostics now read a field ID with a leading zero as decimal, as the Apache Thrift compiler does, so `8` and `010` are no longer reported as duplicates and `10` and `010` are.
+- Deeply nested constant values, such as a list nested 200 or more levels deep, no longer break parsing with an "out of bounds memory access" error, and five such files no longer make parsing unavailable for every open document; files with thousands of comment lines open without a multi-second delay (20,000 lines took about 15 seconds).
 
 ### Security
 

@@ -42,6 +42,8 @@ fi
 # 1) tree-sitter core runtime C sources,
 # 2) thrift grammar parser.c,
 # 3) our wrapper ABI used by internal/syntax/treesitter/parser.go.
+# --stack-first places the stack below static data, so a stack overflow traps
+# instead of silently overwriting globals and function tables.
 SOURCE_DATE_EPOCH=0 \
 "$WASI_CLANG" --target=wasm32-wasi -D__EMSCRIPTEN__ -mexec-model=reactor \
   -g0 \
@@ -64,6 +66,7 @@ SOURCE_DATE_EPOCH=0 \
   -Wl,--strip-all \
   -Wl,--build-id=none \
   -Wl,-z,stack-size=65536 \
+  -Wl,--stack-first \
   -Wl,--export=malloc \
   -Wl,--export=free \
   -Wl,--export=strlen \

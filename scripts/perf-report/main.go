@@ -27,6 +27,11 @@ const (
 	setTypical   = "typical"
 	setLarge     = "large"
 	setMalformed = "malformed"
+	// setComments is a generated file of comment lines, which parsed in quadratic
+	// time while the wasm runtime exported the root's children (AUDIT-027).
+	setComments = "comments"
+
+	commentLinesCount = 20000
 
 	smallThreshold   = 4 * 1024
 	largeThreshold   = 32 * 1024
@@ -396,6 +401,20 @@ func runParseBench(ctx context.Context, corpus map[string][]corpusFile, cfg conf
 			Notes:      notes,
 		})
 	}
+
+	commentLines := []byte(strings.Repeat("// filler\n", commentLinesCount))
+	samples, err := benchmarkParseSource(ctx, setComments, commentLines, cfg)
+	if err != nil {
+		return nil, fmt.Errorf("parse bench %s: %w", setComments, err)
+	}
+	out = append(out, benchSetReport{
+		Set:        setComments,
+		Files:      1,
+		Iterations: cfg.iterations,
+		Samples:    len(samples),
+		Stats:      durationStats(samples),
+		Notes:      []string{fmt.Sprintf("generated: %d lines of \"// filler\"", commentLinesCount)},
+	})
 	return out, nil
 }
 
@@ -407,18 +426,11 @@ func benchmarkParse(ctx context.Context, files []corpusFile, cfg config) ([]time
 		if err != nil {
 			return nil, nil, fmt.Errorf("read %s: %w", f.Path, err)
 		}
-		for range cfg.warmup {
-			if _, err := syntax.Parse(ctx, src, syntax.ParseOptions{URI: f.Path}); err != nil {
-				return nil, nil, fmt.Errorf("warmup parse %s: %w", f.Path, err)
-			}
+		fileSamples, err := benchmarkParseSource(ctx, f.Path, src, cfg)
+		if err != nil {
+			return nil, nil, err
 		}
-		for range cfg.iterations {
-			start := time.Now()
-			if _, err := syntax.Parse(ctx, src, syntax.ParseOptions{URI: f.Path}); err != nil {
-				return nil, nil, fmt.Errorf("parse %s: %w", f.Path, err)
-			}
-			samples = append(samples, time.Since(start))
-		}
+		samples = append(samples, fileSamples...)
 		if f.Malformed {
 			notes = append(notes, filepath.Base(f.Path))
 		}
@@ -430,6 +442,23 @@ func benchmarkParse(ctx context.Context, files []corpusFile, cfg config) ([]time
 		}
 	}
 	return samples, notes, nil
+}
+
+func benchmarkParseSource(ctx context.Context, uri string, src []byte, cfg config) ([]time.Duration, error) {
+	for range cfg.warmup {
+		if _, err := syntax.Parse(ctx, src, syntax.ParseOptions{URI: uri}); err != nil {
+			return nil, fmt.Errorf("warmup parse %s: %w", uri, err)
+		}
+	}
+	samples := make([]time.Duration, 0, cfg.iterations)
+	for range cfg.iterations {
+		start := time.Now()
+		if _, err := syntax.Parse(ctx, src, syntax.ParseOptions{URI: uri}); err != nil {
+			return nil, fmt.Errorf("parse %s: %w", uri, err)
+		}
+		samples = append(samples, time.Since(start))
+	}
+	return samples, nil
 }
 
 func runFormatBench(ctx context.Context, corpus map[string][]corpusFile, cfg config) ([]benchSetReport, error) {
