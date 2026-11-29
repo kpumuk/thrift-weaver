@@ -30,6 +30,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `thriftls` now indexes each workspace folder itself instead of its parent directory, so workspace symbols and rename edits no longer reach sibling projects, and removing one of two sibling folders no longer closes the workspace.
 - Formatting (including format on save and Format Selection) no longer rewrites a file that has syntax errors, which could insert commas, join separate tokens, or turn code into a comment; it now leaves the file unchanged until the syntax errors are fixed, and logs that formatting was skipped to the "Weaver for Apache Thrift" output channel without showing an error notification.
 - One bad entry in the workspace, such as a `.thrift` file over 2 MiB or a dangling symlink, no longer stops workspace discovery and leaves find references and rename failing with "workspace discovery incomplete"; `thriftls` skips the entry and logs why, find references answers over the indexed files, and rename is refused with an error naming the entry when a skipped file could hold references.
+- Formatting keeps a comment at the end of an `include`, `const`, `typedef` or other top-level declaration on that line, instead of moving it above the next declaration, where it read as that declaration's documentation.
 
 ### Security
 

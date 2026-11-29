@@ -134,6 +134,21 @@ func (w *tokenWriter) emitLeadingTrivia(src []byte, trivia []lexer.Trivia, inden
 	return nil
 }
 
+// emitTopLevelBreaks writes the comments that end the previous declaration's
+// line, then requests the breaks that separate it from the next declaration.
+// It returns the trivia left to emit before the next declaration.
+func (w *tokenWriter) emitTopLevelBreaks(src []byte, trivia []lexer.Trivia, breaks, indentLevel int) ([]lexer.Trivia, error) {
+	trailing, leading := splitTrailingComments(trivia)
+	if err := w.emitLeadingTrivia(src, trailing, indentLevel, false); err != nil {
+		return nil, err
+	}
+	if triviaHasComment(leading) {
+		breaks = max(breaks-leadingNewlinesBeforeFirstComment(leading), 0)
+	}
+	w.requestBreaks(breaks)
+	return leading, nil
+}
+
 func (w *tokenWriter) finish() []byte {
 	if w.pendingBreaks > 0 {
 		w.buf.WriteString(repeatString(w.newline, w.cappedBreaks()))
@@ -194,12 +209,13 @@ func formatSyntaxTree(tree *syntax.Tree, opts Options, policy SourcePolicy) ([]b
 				w.requestBreaks(1)
 			}
 		}
+		leading := tok.Leading
 		if order, ok := hints.topLevelStart[idx]; ok && order > 0 {
-			breaks := hints.topLevelBreakCount(idx)
-			if leadingHasComment {
-				breaks = max(breaks-leadingNewlinesBeforeFirstComment(tok.Leading), 0)
+			var err error
+			leading, err = w.emitTopLevelBreaks(tree.Source, leading, hints.topLevelBreakCount(idx), indentLevel)
+			if err != nil {
+				return nil, err
 			}
-			w.requestBreaks(breaks)
 		} else if !leadingHasComment {
 			if _, ok := hints.memberStart[idx]; ok {
 				w.requestBreaks(1)
@@ -208,7 +224,7 @@ func formatSyntaxTree(tree *syntax.Tree, opts Options, policy SourcePolicy) ([]b
 			}
 		}
 
-		if err := w.emitLeadingTrivia(tree.Source, tok.Leading, indentLevel, false); err != nil {
+		if err := w.emitLeadingTrivia(tree.Source, leading, indentLevel, false); err != nil {
 			return nil, err
 		}
 		if havePrev && shouldInsertSpace(prevKind, tok.Kind) {
@@ -345,7 +361,8 @@ func collectFormatHints(tree *syntax.Tree, opts Options) formatHints {
 		if order > 0 {
 			breaks := topLevelBreakCount(prevTopKind, kind)
 			if prevTopKind == "const_declaration" && kind == "const_declaration" && int(n.FirstToken) < len(tree.Tokens) {
-				breaks = max(leadingNewlinesBeforeFirstComment(tree.Tokens[n.FirstToken].Leading), 1)
+				_, leading := splitTrailingComments(tree.Tokens[n.FirstToken].Leading)
+				breaks = max(leadingNewlinesBeforeFirstComment(leading), 1)
 			}
 			hints.topLevelBreaks[n.FirstToken] = breaks
 		}
@@ -674,6 +691,22 @@ func leadingNewlinesBeforeFirstComment(trivia []lexer.Trivia) int {
 		}
 	}
 	return count
+}
+
+// splitTrailingComments splits leading trivia at its first newline when the
+// part before it holds a comment, which then ends the previous token's line.
+// Trivia without a newline is all leading: a comment that shares a line with
+// the next token belongs to that token.
+func splitTrailingComments(trivia []lexer.Trivia) (trailing, leading []lexer.Trivia) {
+	for i, tr := range trivia {
+		if tr.Kind == lexer.TriviaNewline {
+			if triviaHasComment(trivia[:i]) {
+				return trivia[:i], trivia[i:]
+			}
+			break
+		}
+	}
+	return nil, trivia
 }
 
 func nextTokenHasLeadingComment(tokens []lexer.Token, next int) bool {
