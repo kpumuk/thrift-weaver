@@ -854,6 +854,7 @@ Implementation note:
 - Start `thriftls` via `vscode-languageclient`
 - Manage `thriftls` installation/version selection (managed install tool flow) or use user-provided path
 - Route formatting requests to LSP
+- Treat a formatting refusal (`RequestFailed` from `textDocument/formatting` or `rangeFormatting`) as quiet: apply no edits, log one line to the extension output channel saying formatting was skipped and why, and show no notification, because the syntax errors are already shown as diagnostics; other formatting failures are reported as errors
 - Expose settings:
   - `thrift.server.path`
   - `thrift.server.args`
@@ -1214,6 +1215,7 @@ Acceptance criteria:
    - Resolved for v1: keep implementation packages internal until post-beta; no public/stable Go library API commitment in v1.
 5. Invalid-code formatting policy in editors:
    - Resolved for v1: fail closed (no edits + explicit error) unless formatting is provably safe.
+   - Refined for v1: the explicit error is the LSP `RequestFailed` response and the CLI exit code; the VS Code extension logs the refusal instead of showing an error notification, since diagnostics already show the syntax errors.
    - Refined for v1: any lexer or parser syntax error in the file makes formatting unsafe; formatting that preserves tokens across recovery nodes is not attempted.
 6. Release orchestration:
    - Resolved for v1: use release PR automation driven by Conventional Commit-style PR titles, then publish from the created `vX.Y.Z` tag.

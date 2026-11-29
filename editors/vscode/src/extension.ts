@@ -12,6 +12,7 @@ import {
 import { installManagedThriftls } from './managedInstall';
 import { resolveServerPath } from './serverPathResolver';
 import { buildServerArgs } from './serverArgs';
+import { ThriftLanguageClient } from './thriftLanguageClient';
 
 type TraceLevel = 'off' | 'messages' | 'verbose';
 
@@ -174,7 +175,7 @@ async function startLanguageClient(context: vscode.ExtensionContext, reason: str
     },
   };
 
-  const nextClient = new LanguageClient('thriftls', 'Thrift Language Server', serverOptions, clientOptions);
+  const nextClient = new ThriftLanguageClient('thriftls', 'Thrift Language Server', serverOptions, clientOptions, logInfo);
   nextClient.onDidChangeState((event: StateChangeEvent) => {
     logInfo(`language client state: ${clientStateName(event.oldState)} -> ${clientStateName(event.newState)}`);
   });
