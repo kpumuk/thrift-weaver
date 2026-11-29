@@ -59,6 +59,8 @@ External corpus rules:
 
 The runner uses deterministic sorting and capped sample counts for reproducibility.
 
+The parse benchmark also reports a generated `comments` set: one file of 20,000 `// filler` lines. It guards against superlinear behaviour on long runs of comments and is not part of the performance gate.
+
 ## Recommended Commands
 
 Quick smoke (local development):

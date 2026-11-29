@@ -118,33 +118,48 @@ uint32_t tw_tree_changed_ranges(uintptr_t old_tree, uintptr_t new_tree, TwChange
 
 static uint32_t tw_node_flags(TSNode node);
 
-static uint32_t tw_count_nodes(TSNode node) {
-  uint32_t total = 1;
-  uint32_t child_count = ts_node_child_count(node);
-  for (uint32_t i = 0; i < child_count; i++) {
-    total += tw_count_nodes(ts_node_child(node, i));
-  }
-  return total;
-}
+// Visits every node under root in pre-order, writing up to out_cap of them to
+// out_nodes (if not NULL), and returns the number of nodes visited.
+//
+// The walk is iterative: the tree cursor keeps its path on the heap, so nesting
+// depth does not grow the small wasm call stack, and moving to the next sibling
+// is constant time, where ts_node_child(node, i) rescans the first i children.
+// The parent of the cursor's node is tracked through the records already
+// written: in pre-order a parent is always written before its children.
+static uint32_t tw_walk_flat_nodes(TSNode root, TwFlatNode *out_nodes, uint32_t out_cap) {
+  TSTreeCursor cursor = ts_tree_cursor_new(root);
+  uint32_t count = 0;
+  uint32_t parent_plus_one = 0;
 
-static void tw_write_flat_nodes(TSNode node, TwFlatNode *out_nodes, uint32_t out_cap, uint32_t *cursor, uint32_t parent_plus_one) {
-  uint32_t index = *cursor;
-  *cursor = index + 1;
+  for (;;) {
+    TSNode node = ts_tree_cursor_current_node(&cursor);
+    uint32_t index = count++;
+    if (out_nodes != NULL && index < out_cap) {
+      out_nodes[index].symbol = (uint32_t)ts_node_symbol(node);
+      out_nodes[index].start_byte = ts_node_start_byte(node);
+      out_nodes[index].end_byte = ts_node_end_byte(node);
+      out_nodes[index].child_count = ts_node_child_count(node);
+      out_nodes[index].flags = tw_node_flags(node);
+      out_nodes[index].type_ptr = (uint32_t)(uintptr_t)ts_node_type(node);
+      out_nodes[index].parent_plus_one = parent_plus_one;
+    }
 
-  uint32_t child_count = ts_node_child_count(node);
-  if (out_nodes != NULL && index < out_cap) {
-    out_nodes[index].symbol = (uint32_t)ts_node_symbol(node);
-    out_nodes[index].start_byte = ts_node_start_byte(node);
-    out_nodes[index].end_byte = ts_node_end_byte(node);
-    out_nodes[index].child_count = child_count;
-    out_nodes[index].flags = tw_node_flags(node);
-    out_nodes[index].type_ptr = (uint32_t)(uintptr_t)ts_node_type(node);
-    out_nodes[index].parent_plus_one = parent_plus_one;
-  }
-
-  uint32_t self_plus_one = index + 1;
-  for (uint32_t i = 0; i < child_count; i++) {
-    tw_write_flat_nodes(ts_node_child(node, i), out_nodes, out_cap, cursor, self_plus_one);
+    if (ts_tree_cursor_goto_first_child(&cursor)) {
+      parent_plus_one = index + 1;
+      continue;
+    }
+    while (!ts_tree_cursor_goto_next_sibling(&cursor)) {
+      if (!ts_tree_cursor_goto_parent(&cursor)) {
+        ts_tree_cursor_delete(&cursor);
+        return count;
+      }
+      // Nodes past out_cap are only counted, so their parents are not needed.
+      if (out_nodes != NULL && parent_plus_one != 0 && parent_plus_one <= out_cap) {
+        parent_plus_one = out_nodes[parent_plus_one - 1].parent_plus_one;
+      } else {
+        parent_plus_one = 0;
+      }
+    }
   }
 }
 
@@ -156,13 +171,10 @@ uint32_t tw_tree_export_nodes(uintptr_t tree, TwFlatNode *out_nodes, uint32_t ou
   if (ts_node_is_null(root)) {
     return 0;
   }
-  if (out_nodes == NULL || out_cap == 0) {
-    return tw_count_nodes(root);
+  if (out_cap == 0) {
+    out_nodes = NULL;
   }
-
-  uint32_t written = 0;
-  tw_write_flat_nodes(root, out_nodes, out_cap, &written, 0);
-  return written;
+  return tw_walk_flat_nodes(root, out_nodes, out_cap);
 }
 
 void tw_tree_root_node(uintptr_t tree, TSNode *out_node) {

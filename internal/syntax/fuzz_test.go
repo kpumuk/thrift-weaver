@@ -2,6 +2,7 @@ package syntax
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/kpumuk/thrift-weaver/internal/lexer"
@@ -69,6 +70,7 @@ func addSyntaxSeeds(f *testing.F) {
 		[]byte("/* unterminated block comment"),
 		[]byte("# hash comment\nstruct A {}\n"),
 		{0xff, 0xfe, 0xfd}, // invalid UTF-8 bytes
+		[]byte("const list<i32> X = " + strings.Repeat("[", 250) + strings.Repeat("]", 250)),
 	} {
 		f.Add(s)
 	}

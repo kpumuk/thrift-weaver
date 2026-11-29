@@ -7,6 +7,8 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/kpumuk/thrift-weaver/internal/lexer"
@@ -258,6 +260,30 @@ func TestParseMisplacedHeaderFailOpen(t *testing.T) {
 	}
 	if !treeHasKind(tree, "misplaced_namespace_declaration") {
 		t.Fatalf("expected misplaced namespace node, got diagnostics=%+v", tree.Diagnostics)
+	}
+}
+
+func TestParseDeeplyNestedConstList(t *testing.T) {
+	t.Parallel()
+
+	for _, depth := range []int{250, 1000, 5000} {
+		t.Run(strconv.Itoa(depth), func(t *testing.T) {
+			t.Parallel()
+
+			src := []byte("const list<i32> X = " + strings.Repeat("[", depth) + strings.Repeat("]", depth) + "\n")
+			tree, err := Parse(context.Background(), src, ParseOptions{URI: "file:///deep.thrift"})
+			if err != nil {
+				t.Fatalf("Parse() error = %v", err)
+			}
+			defer tree.Close()
+			if len(tree.Diagnostics) != 0 {
+				t.Fatalf("unexpected diagnostics: %+v", tree.Diagnostics)
+			}
+			// Each level contributes at least "[", "]", and its list and value nodes.
+			if got, want := len(tree.Nodes)-1, 4*depth; got < want {
+				t.Fatalf("node count = %d, want at least %d", got, want)
+			}
+		})
 	}
 }
 
