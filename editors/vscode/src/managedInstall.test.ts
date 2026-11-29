@@ -393,6 +393,80 @@ test('installManagedThriftls keeps the installed binary when a new archive fails
   });
 });
 
+test('installManagedThriftls lets two windows update the same storage at once', async () => {
+  await withStorage(async (storageDir) => {
+    const server = await fakeReleaseServer({ version: '1.0.0', binaryContents: '#!/bin/sh\necho v1\n' });
+    const warnings: string[] = [];
+    const install = () =>
+      installManagedThriftls(
+        { manifestURL: server.manifestURL, storageDir, platform: { os: 'linux', arch: 'amd64' } },
+        { fetchBytes: (url) => server.fetchBytes(url), warn: (message) => warnings.push(message) },
+      );
+    await install();
+    await server.publish({ version: '1.0.1', binaryContents: '#!/bin/sh\necho v2\n' });
+
+    // Each VS Code window installs from its own extension host; their file
+    // operations interleave just like these concurrent calls do.
+    for (let round = 0; round < 5; round++) {
+      const installed = await Promise.all([install(), install(), install()]);
+      for (const binary of installed) {
+        assert.match(await fs.readFile(binary, 'utf8'), /echo v2/);
+      }
+      assert.deepEqual(warnings, []);
+      assert.deepEqual(await fs.readdir(path.join(storageDir, 'managed-thriftls')), ['current']);
+      await server.publish({ version: `1.0.${round + 2}`, binaryContents: '#!/bin/sh\necho v2\n' });
+    }
+  });
+});
+
+test('installManagedThriftls takes over a lock left by a window that died during an update', async () => {
+  await withStorage(async (storageDir) => {
+    const server = await fakeReleaseServer({ version: '1.0.0', binaryContents: '#!/bin/sh\necho v1\n' });
+    const lockDir = path.join(storageDir, 'managed-thriftls', 'install.lock');
+    await fs.mkdir(lockDir, { recursive: true });
+    const longAgo = new Date(Date.now() - 60_000);
+    await fs.utimes(lockDir, longAgo, longAgo);
+
+    const installed = await installManagedThriftls(
+      { manifestURL: server.manifestURL, storageDir, platform: { os: 'linux', arch: 'amd64' } },
+      { fetchBytes: (url) => server.fetchBytes(url) },
+    );
+
+    assert.match(await fs.readFile(installed, 'utf8'), /echo v1/);
+    assert.deepEqual(await fs.readdir(path.join(storageDir, 'managed-thriftls')), ['current']);
+  });
+});
+
+test('installManagedThriftls restores the backup left by a window that died mid-update', async () => {
+  await withStorage(async (storageDir) => {
+    const server = await fakeReleaseServer({ version: '1.0.0', binaryContents: '#!/bin/sh\necho v1\n' });
+    const warnings: string[] = [];
+    const install = () =>
+      installManagedThriftls(
+        { manifestURL: server.manifestURL, storageDir, platform: { os: 'linux', arch: 'amd64' } },
+        { fetchBytes: (url) => server.fetchBytes(url), warn: (message) => warnings.push(message) },
+      );
+    const installed = await install();
+    const managedRoot = path.join(storageDir, 'managed-thriftls');
+    await fs.rename(path.join(managedRoot, 'current'), path.join(managedRoot, 'backup'));
+
+    // Offline, the restored binary is the only one there is.
+    server.setOffline(true);
+    assert.equal(await install(), installed);
+    assert.match(await fs.readFile(installed, 'utf8'), /echo v1/);
+    assert.equal(warnings.length, 1);
+    assert.deepEqual(await fs.readdir(managedRoot), ['current']);
+
+    // Online with the same release, the restored install is reused.
+    server.setOffline(false);
+    await fs.rename(path.join(managedRoot, 'current'), path.join(managedRoot, 'backup'));
+    server.fetched.length = 0;
+    assert.equal(await install(), installed);
+    assert.deepEqual(server.fetched, [server.manifestURL]);
+    assert.deepEqual(await fs.readdir(managedRoot), ['current']);
+  });
+});
+
 test('assertSafeArchiveEntryPath rejects traversal and absolute paths', () => {
   for (const unsafePath of ['../evil', '/abs/path', 'C:/windows/path', '..\\evil']) {
     assert.throws(() => assertSafeArchiveEntryPath(unsafePath), /unsafe archive entry path/);
