@@ -1,7 +1,9 @@
 import * as crypto from 'node:crypto';
+import type { BigIntStats } from 'node:fs';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { setTimeout as sleep } from 'node:timers/promises';
 
 import AdmZip = require('adm-zip');
 import * as tar from 'tar';
@@ -59,6 +61,9 @@ export type ManifestPlatformItem = {
 
 const managedRootDir = 'managed-thriftls';
 const installMetadataFile = 'install.json';
+const installLockDir = 'install.lock';
+const staleInstallLockMs = 30_000;
+const installLockRetryMs = 20;
 
 // Recorded next to the current binary so a restart can tell whether the
 // manifest still points at the archive that produced it.
@@ -198,6 +203,7 @@ export async function installManagedThriftls(
   const currentBinary = path.join(currentDir, binaryName);
 
   try {
+    await restoreInterruptedUpdate(managedRoot);
     const manifestRaw = await fetchBytes(config.manifestURL);
     const manifest = parseManifestJSON(bytesToUTF8(manifestRaw));
     const artifact = selectPlatformArtifact(manifest, platform);
@@ -261,43 +267,132 @@ async function downloadAndInstall(
     }
 
     const currentDir = path.join(managedRoot, 'current');
+    const currentBinary = path.join(currentDir, binaryName);
     const backupDir = path.join(managedRoot, 'backup');
-    const stagingCurrentDir = path.join(managedRoot, `staging-${Date.now()}`);
-    await fs.mkdir(stagingCurrentDir, { recursive: true });
-    const stagingBinary = path.join(stagingCurrentDir, binaryName);
-    await fs.copyFile(extractedBinary, stagingBinary);
-    if (metadata.os !== 'windows') {
-      await fs.chmod(stagingBinary, 0o755);
-    }
-    await fs.writeFile(path.join(stagingCurrentDir, installMetadataFile), `${JSON.stringify(metadata)}\n`);
-
-    await removeDirIfExists(backupDir);
-    if (await pathExists(currentDir)) {
-      await fs.rename(currentDir, backupDir);
-    }
-
+    await fs.mkdir(managedRoot, { recursive: true });
+    // Unique per call: two windows that install in the same millisecond must
+    // not stage into one directory.
+    const stagingDir = await fs.mkdtemp(path.join(managedRoot, 'staging-'));
     try {
-      if (failAfterBackupForTest) {
-        throw new Error('managed install simulated failure after backup');
+      const stagingBinary = path.join(stagingDir, binaryName);
+      await fs.copyFile(extractedBinary, stagingBinary);
+      if (metadata.os !== 'windows') {
+        await fs.chmod(stagingBinary, 0o755);
       }
-      await fs.rename(stagingCurrentDir, currentDir);
-      await removeDirIfExists(backupDir);
-    } catch (err) {
-      await removeDirIfExists(currentDir);
-      if (await pathExists(backupDir)) {
-        await fs.rename(backupDir, currentDir);
-      }
-      throw err;
-    }
+      await fs.writeFile(path.join(stagingDir, installMetadataFile), `${JSON.stringify(metadata)}\n`);
 
-    if (!(await pathExists(path.join(currentDir, binaryName)))) {
-      throw new Error('managed install completed without current binary');
+      await withInstallLock(managedRoot, async () => {
+        // Another window may have installed this release while we downloaded it.
+        if ((await pathExists(currentBinary)) && sameInstall(await readInstallMetadata(currentDir), metadata)) {
+          return;
+        }
+
+        if (!(await pathExists(currentDir)) && (await pathExists(backupDir))) {
+          // A window died mid-swap after this call started: keep its backup
+          // as the last-known-good install instead of deleting it.
+          await fs.rename(backupDir, currentDir);
+        }
+        await removeDirIfExists(backupDir);
+        const hadCurrent = await pathExists(currentDir);
+        if (hadCurrent) {
+          await fs.rename(currentDir, backupDir);
+        }
+        try {
+          if (failAfterBackupForTest) {
+            throw new Error('managed install simulated failure after backup');
+          }
+          await fs.rename(stagingDir, currentDir);
+        } catch (err) {
+          // The lock keeps other windows out, so a failed rename left no
+          // current/ behind: only the previous install needs to go back.
+          if (hadCurrent) {
+            await fs.rename(backupDir, currentDir);
+          }
+          throw err;
+        }
+        await removeDirIfExists(backupDir);
+
+        if (!(await pathExists(currentBinary))) {
+          throw new Error('managed install completed without current binary');
+        }
+        // Older releases kept a never-read copy of every installed version here.
+        await removeDirIfExists(path.join(managedRoot, 'versions'));
+      });
+    } finally {
+      await removeDirIfExists(stagingDir);
     }
-    // Older releases kept a never-read copy of every installed version here.
-    await removeDirIfExists(path.join(managedRoot, 'versions'));
   } finally {
     await removeDirIfExists(tempRoot);
   }
+}
+
+// Every VS Code window runs its own extension host against the same storage,
+// so the swap of current/ is serialized across processes by an exclusive
+// mkdir, which is atomic on every platform. The swap takes milliseconds; a
+// lock older than staleInstallLockMs was left by a window that died holding
+// it and is taken over.
+async function withInstallLock(managedRoot: string, fn: () => Promise<void>): Promise<void> {
+  const lockDir = path.join(managedRoot, installLockDir);
+  for (;;) {
+    try {
+      await fs.mkdir(lockDir);
+      break;
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') {
+        throw err;
+      }
+    }
+    await removeStaleInstallLock(lockDir);
+    await sleep(installLockRetryMs);
+  }
+  try {
+    await fn();
+  } finally {
+    await removeDirIfExists(lockDir);
+  }
+}
+
+async function removeStaleInstallLock(lockDir: string): Promise<void> {
+  let stale: BigIntStats;
+  try {
+    stale = await fs.stat(lockDir, { bigint: true });
+  } catch {
+    return;
+  }
+  if (Date.now() - Number(stale.mtimeMs) < staleInstallLockMs) {
+    return;
+  }
+  // Move the lock aside instead of deleting it, so that of two windows taking
+  // over the same stale lock, the slower one cannot delete the fresh lock the
+  // faster one has just made.
+  const taken = `${lockDir}.stale-${crypto.randomUUID()}`;
+  try {
+    await fs.rename(lockDir, taken);
+  } catch {
+    return;
+  }
+  if ((await fs.stat(taken, { bigint: true })).ino !== stale.ino) {
+    await fs.rename(taken, lockDir).catch(() => removeDirIfExists(taken));
+    return;
+  }
+  await removeDirIfExists(taken);
+}
+
+// A window that dies between moving current/ to backup/ and moving the new
+// release into current/ leaves only backup/. Put it back, so that the next
+// start reuses or falls back to it instead of starting with no binary.
+async function restoreInterruptedUpdate(managedRoot: string): Promise<void> {
+  const currentDir = path.join(managedRoot, 'current');
+  const backupDir = path.join(managedRoot, 'backup');
+  if ((await pathExists(currentDir)) || !(await pathExists(backupDir))) {
+    return;
+  }
+  await withInstallLock(managedRoot, async () => {
+    // Recheck under the lock: another window may have restored or updated it.
+    if (!(await pathExists(currentDir)) && (await pathExists(backupDir))) {
+      await fs.rename(backupDir, currentDir);
+    }
+  });
 }
 
 async function readInstallMetadata(dir: string): Promise<Partial<InstallMetadata> | null | undefined> {
