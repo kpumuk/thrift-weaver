@@ -116,7 +116,7 @@ jobs:
         run: go run ./scripts/verify-checksums --checksums dist/checksums.txt --root dist --root .checksum-roots
 
       - name: Generate release SBOM
-        run: go run ./scripts/generate-sbom --version "${GITHUB_REF_NAME#v}" --output dist/sbom.cdx.json
+        run: go run ./scripts/generate-sbom --version "${GITHUB_REF_NAME#v}" --binaries-dir dist --output dist/sbom.cdx.json
 
       - name: Generate performance report for release notes
         run: |

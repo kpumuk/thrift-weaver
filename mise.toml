@@ -69,5 +69,5 @@ description = "Run the CI performance gate on the pinned repo corpus"
 run = "mkdir -p .tmp && go run ./scripts/perf-report --iterations 10 --warmup 2 --memory-iterations 200 --memory-sample-every 20 --json .tmp/perf-report.json && go run ./scripts/check-perf-gate --json .tmp/perf-report.json"
 
 [tasks.generate-sbom]
-description = "Generate a CycloneDX SBOM for the current module graph"
+description = "Generate a CycloneDX SBOM for the shipped release payload (builds the host binaries)"
 run = "mkdir -p dist && go run ./scripts/generate-sbom --output dist/sbom.cdx.json"
