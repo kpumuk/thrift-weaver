@@ -13,6 +13,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Fixed
+
+- Workspace symbol search no longer slows down quadratically with the number of symbols in a file (4,000 structs took about 1.5 s, now about 0.02 s), and a `.thrift` file deleted outside the editor no longer makes workspace symbols, go to definition, and find references fail with "no such file or directory"; results in that file are left out instead.
+
 
 ## [v0.4.0] - 2026-11-29
 
