@@ -411,11 +411,14 @@ jobs:
 
   thrift-oracle-compat:
     name: thrift-oracle-compat
-    if: ${{ vars.THRIFT_ORACLE_VERSION_PREFIX != '' }}
-    runs-on: ubuntu-22.04
+    # The oracle compiler is built with CMake from the pinned Apache Thrift release tarball,
+    # verified by SHA-256, so the job fails instead of drifting when the runner image changes.
+    runs-on: ubuntu-24.04
     env:
+      THRIFT_VERSION: 0.25.0
+      THRIFT_SOURCE_SHA256: 66da4707214c54c94bac082103dc67adaf9e08925662700f269170a7b534b214
       THRIFT_ORACLE_REQUIRED: "1"
-      THRIFT_ORACLE_VERSION_PREFIX: ${{ vars.THRIFT_ORACLE_VERSION_PREFIX }}
+      THRIFT_ORACLE_VERSION_PREFIX: Thrift version 0.25.0
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -428,11 +431,47 @@ jobs:
       - name: Install pinned tools
         run: mise install
 
-      - name: Install thrift compiler (oracle)
+      # Key the cache on the runner image that runs the job, so changing `runs-on` rebuilds.
+      - name: Compute thrift compiler (oracle) cache key
+        id: thrift-cache-key
+        run: |
+          echo "key=thrift-oracle-${ImageOS:?}-${RUNNER_ARCH}-${THRIFT_VERSION}-${THRIFT_SOURCE_SHA256}" >> "${GITHUB_OUTPUT}"
+
+      - name: Cache thrift compiler (oracle)
+        id: thrift-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/thrift
+          key: ${{ steps.thrift-cache-key.outputs.key }}
+
+      - name: Install thrift compiler build dependencies
+        if: steps.thrift-cache.outputs.cache-hit != 'true'
         run: |
           sudo apt-get update
-          sudo apt-get install -y thrift-compiler
-          thrift -version
+          sudo apt-get install -y --no-install-recommends bison flex
+          cmake --version
+
+      - name: Build thrift compiler (oracle)
+        if: steps.thrift-cache.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |
+          tarball="thrift-${THRIFT_VERSION}.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --tlsv1.2 \
+            --output "${tarball}" "https://archive.apache.org/dist/thrift/${THRIFT_VERSION}/${tarball}"
+          echo "${THRIFT_SOURCE_SHA256}  ${tarball}" | sha256sum --check --strict
+          tar -xzf "${tarball}"
+          cmake -S "thrift-${THRIFT_VERSION}" -B thrift-build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX="${RUNNER_TEMP}/thrift" \
+            -DBUILD_COMPILER=ON \
+            -DBUILD_LIBRARIES=OFF \
+            -DBUILD_TESTING=OFF \
+            -DBUILD_TUTORIALS=OFF
+          cmake --build thrift-build --parallel "$(nproc)"
+          cmake --install thrift-build
+          "${RUNNER_TEMP}/thrift/bin/thrift" -version
 
       - name: Run official thrift oracle compatibility test
-        run: mise exec golang -- go test ./internal/format -run '^TestFormattedOutputParsesWithOfficialThriftOracle$' -count=1
+        env:
+          THRIFT_ORACLE_BIN: ${{ runner.temp }}/thrift/bin/thrift
+        run: mise exec golang -- go test ./internal/format -run '^TestFormattedOutputParsesWithOfficialThriftOracle$' -count=1 -v

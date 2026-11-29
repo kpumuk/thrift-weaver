@@ -106,9 +106,11 @@ func (o ThriftOracle) ValidateFile(ctx context.Context, path string) error {
 	}
 	defer func() { _ = os.RemoveAll(outDir) }()
 
-	// `--gen cpp` is used as a parsing oracle; generated outputs are discarded.
+	// `--gen json` is used as a parsing oracle; generated outputs are discarded. The json
+	// generator emits the parsed IDL as-is, so it does not reject valid syntax that a
+	// language generator lacks support for (cpp rejects `uuid` constants).
 	//nolint:gosec // Test helper intentionally executes a configured local thrift binary on a temporary fixture path.
-	cmd := exec.CommandContext(ctx, o.Bin, "--gen", "cpp", "-out", outDir, filepath.Clean(path))
+	cmd := exec.CommandContext(ctx, o.Bin, "--gen", "json", "-out", outDir, filepath.Clean(path))
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("thrift oracle validation failed: %w (%s)", err, strings.TrimSpace(string(out)))

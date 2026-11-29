@@ -4,7 +4,6 @@ import (
 	"context"
 	"os"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"github.com/kpumuk/thrift-weaver/internal/testutil"
@@ -21,10 +20,14 @@ func TestFormattedOutputParsesWithOfficialThriftOracle(t *testing.T) {
 
 	var ran int
 	for _, tc := range cases {
-		input := testutil.ReadFile(t, tc.InputPath)
-		if !oracleFixtureSupported(input) {
+		if reason, skip := oracleSkippedFixtures[tc.Name]; skip {
+			// Keep the skip honest: once the compiler accepts the input, the fixture must run.
+			if err := oracle.ValidateFile(context.Background(), tc.InputPath); err == nil {
+				t.Errorf("%s: official compiler now accepts the input; remove it from oracleSkippedFixtures (%s)", tc.Name, reason)
+			}
 			continue
 		}
+		input := testutil.ReadFile(t, tc.InputPath)
 		ran++
 
 		t.Run(tc.Name, func(t *testing.T) {
@@ -52,15 +55,8 @@ func TestFormattedOutputParsesWithOfficialThriftOracle(t *testing.T) {
 	}
 }
 
-func oracleFixtureSupported(src []byte) bool {
-	s := string(src)
-	if strings.Contains(s, "include ") || strings.Contains(s, "cpp_include ") {
-		return false
-	}
-	// The oracle subset intentionally excludes fixtures that rely on newer syntax support
-	// than the pinned compiler may provide (for example, `const uuid`).
-	if strings.Contains(s, "const uuid ") {
-		return false
-	}
-	return true
+// oracleSkippedFixtures lists format golden fixtures whose input the official compiler
+// rejects before formatting, with the reason. Every other fixture must pass the oracle.
+var oracleSkippedFixtures = map[string]string{
+	"001_top_level_grouping": `ends "include" with ";", which the compiler grammar rejects, and includes a missing a.thrift`,
 }
