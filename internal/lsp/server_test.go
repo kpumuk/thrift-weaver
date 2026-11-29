@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/url"
 	"os"
@@ -1766,6 +1767,9 @@ func TestServerRunRenameBlockedForTaintedReference(t *testing.T) {
 	if !strings.Contains(resp.Error.Message, "tainted") {
 		t.Fatalf("prepareRename message=%q, want tainted", resp.Error.Message)
 	}
+	if want := "(" + mainURI + ":4:13)"; !strings.Contains(resp.Error.Message, want) {
+		t.Fatalf("prepareRename message=%q, want blocker location %q", resp.Error.Message, want)
+	}
 }
 
 func TestServerRunRenameBlockedForInvalidName(t *testing.T) {
@@ -2840,5 +2844,25 @@ func (p *failSecondParseParser) Close() {
 	if p.inner != nil {
 		p.inner.Close()
 		p.inner = nil
+	}
+}
+
+func TestRenameBlockerMessagesListFirstBlockersWithLocations(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), "bad.thrift")
+	if err := os.WriteFile(path, []byte("a\nbb\nccc\n"), 0o600); err != nil {
+		t.Fatalf("WriteFile(%s): %v", path, err)
+	}
+	uri := mustCanonicalURI(t, path)
+	blockers := make([]index.IndexDiagnostic, 0, 7)
+	for i := range 7 {
+		blockers = append(blockers, index.IndexDiagnostic{URI: uri, Message: fmt.Sprintf("b%d", i), Span: itext.Span{Start: 5, End: 6}})
+	}
+
+	got := NewServer().blockerMessages(blockers)
+	want := fmt.Sprintf("b0 (%[1]s:3:1); b1 (%[1]s:3:1); b2 (%[1]s:3:1); b3 (%[1]s:3:1); b4 (%[1]s:3:1); and 2 more", uri)
+	if got != want {
+		t.Fatalf("blockerMessages =\n%s\nwant\n%s", got, want)
 	}
 }

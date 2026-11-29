@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Fixed
 
 - Workspace symbol search no longer slows down quadratically with the number of symbols in a file (4,000 structs took about 1.5 s, now about 0.02 s), and a `.thrift` file deleted outside the editor no longer makes workspace symbols, go to definition, and find references fail with "no such file or directory"; results in that file are left out instead.
+- Rename no longer reports success while leaving the workspace broken: it is refused, with the reason and location, when the new name is already declared in the file or when a use of the old name sits in code with syntax errors or behind an include alias shared by two files; and renaming a const or enum now also updates its uses in constant values and field defaults such as `shared.Color.RED`, which find references now lists too.
 
 
 ## [v0.4.0] - 2026-11-29

@@ -3,7 +3,9 @@ package index
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -535,4 +537,324 @@ func applyRenameEdits(t *testing.T, path string, edits []text.ByteEdit) []byte {
 		t.Fatalf("ApplyEdits(%s): %v", path, err)
 	}
 	return out
+}
+
+func TestManagerRenameRefusesOrCompletes(t *testing.T) {
+	t.Parallel()
+
+	sharedUser := "struct User {\n  1: string name,\n}\n"
+	goodUser := "include \"shared.thrift\"\n\nstruct Good {\n  1: shared.User user,\n}\n"
+	colorShared := "enum Color {\n  RED = 1,\n  BLUE = 2,\n}\n\nconst i32 MAX = 10\n"
+	colorMain := "include \"shared.thrift\"\n\n" +
+		"const shared.Color DEFAULT_COLOR = shared.Color.RED\n" +
+		"const i32 LIMIT = shared.MAX\n\n" +
+		"struct Paint {\n  1: shared.Color color = shared.Color.BLUE,\n}\n"
+	localValues := "include \"shared.thrift\"\n\n" +
+		"enum Color {\n  RED = 1,\n}\n\nconst i32 MAX = 10\n" +
+		"const list<i32> L = [MAX, 2]\n" +
+		"const map<string, Color> M = {\"a\": Color.RED}\n" +
+		"struct S {\n  1: i32 n = MAX,\n  2: Color c = Color.RED,\n}\n"
+
+	tests := []struct {
+		name    string
+		files   map[string]string
+		file    string // where the rename starts
+		at      string // substring whose first byte is the rename position
+		newName string
+		// want holds the renamed text of every file the rename edits. Nil
+		// means the rename must be refused with blockers.
+		want map[string]string
+		// blockedAt names the file and the text that a blocker must point at.
+		blockedAt [2]string
+	}{
+		{
+			name: "unreferenced declaration onto an existing type name",
+			files: map[string]string{
+				"main.thrift": "struct A {\n  1: string a,\n}\n\nstruct B {\n  1: string b,\n}\n\nstruct C {\n  1: B b,\n}\n",
+			},
+			file: "main.thrift", at: "A {", newName: "B",
+			blockedAt: [2]string{"main.thrift", "B {"},
+		},
+		{
+			name: "declaration onto a type name in another document is allowed",
+			files: map[string]string{
+				"shared.thrift": "struct A {\n  1: string a,\n}\n",
+				"main.thrift":   "include \"shared.thrift\"\n\nstruct B {\n  1: shared.A a,\n}\n",
+			},
+			file: "shared.thrift", at: "A {", newName: "B",
+			want: map[string]string{
+				"shared.thrift": "struct B {\n  1: string a,\n}\n",
+				"main.thrift":   "include \"shared.thrift\"\n\nstruct B {\n  1: shared.B a,\n}\n",
+			},
+		},
+		{
+			name: "const may share a name with a type",
+			files: map[string]string{
+				"main.thrift": "const i32 LIMIT = 3\n\nstruct B {\n  1: string b,\n}\n",
+			},
+			file: "main.thrift", at: "LIMIT", newName: "B",
+			want: map[string]string{"main.thrift": "const i32 B = 3\n\nstruct B {\n  1: string b,\n}\n"},
+		},
+		{
+			name: "const onto an existing const name",
+			files: map[string]string{
+				"main.thrift": "const i32 LIMIT = 3\nconst i32 MAX = 4\n",
+			},
+			file: "main.thrift", at: "LIMIT", newName: "MAX",
+			blockedAt: [2]string{"main.thrift", "MAX"},
+		},
+		{
+			name: "reference tainted by a syntax error",
+			files: map[string]string{
+				"shared.thrift": sharedUser,
+				"good.thrift":   goodUser,
+				"bad.thrift":    "include \"shared.thrift\"\n\nstruct Bad {\n  1: shared.User user\n  2: i32 = ,\n}\n",
+			},
+			file: "shared.thrift", at: "User {", newName: "Person",
+			blockedAt: [2]string{"bad.thrift", "User user"},
+		},
+		{
+			name: "reference whose declaration recovery dropped",
+			files: map[string]string{
+				"shared.thrift": sharedUser,
+				"good.thrift":   goodUser,
+				"broken.thrift": "include \"shared.thrift\"\nconst shared.User X = {\n",
+			},
+			file: "shared.thrift", at: "User {", newName: "Person",
+			blockedAt: [2]string{"broken.thrift", "User X"},
+		},
+		{
+			name: "reference whose include recovery swallowed",
+			files: map[string]string{
+				"shared.thrift": sharedUser,
+				"good.thrift":   goodUser,
+				"broken.thrift": "struct Y {\ninclude \"shared.thrift\"\nstruct X {\n 1: shared.User a,\n}\n",
+			},
+			file: "shared.thrift", at: "User {", newName: "Person",
+			blockedAt: [2]string{"broken.thrift", "User a"},
+		},
+		{
+			name: "reference through an alias shared by two includes",
+			files: map[string]string{
+				"shared.thrift":       sharedUser,
+				"other/shared.thrift": "struct User {\n  1: string id,\n}\n",
+				"good.thrift":         goodUser,
+				"amb.thrift":          "include \"shared.thrift\"\ninclude \"other/shared.thrift\"\n\nstruct Amb {\n  1: shared.User user,\n}\n",
+			},
+			file: "shared.thrift", at: "User {", newName: "Person",
+			blockedAt: [2]string{"amb.thrift", "User user"},
+		},
+		{
+			name:  "included enum used in values and defaults",
+			files: map[string]string{"shared.thrift": colorShared, "main.thrift": colorMain},
+			file:  "shared.thrift", at: "Color {", newName: "Hue",
+			want: map[string]string{
+				"shared.thrift": strings.Replace(colorShared, "Color", "Hue", 1),
+				"main.thrift":   strings.ReplaceAll(colorMain, "Color", "Hue"),
+			},
+		},
+		{
+			name:  "included const used in a value",
+			files: map[string]string{"shared.thrift": colorShared, "main.thrift": colorMain},
+			file:  "shared.thrift", at: "MAX", newName: "MAXIMUM",
+			want: map[string]string{
+				"shared.thrift": strings.Replace(colorShared, "MAX", "MAXIMUM", 1),
+				"main.thrift":   strings.Replace(colorMain, "shared.MAX", "shared.MAXIMUM", 1),
+			},
+		},
+		{
+			name:  "local const in lists and defaults",
+			files: map[string]string{"shared.thrift": "", "main.thrift": localValues},
+			file:  "main.thrift", at: "MAX = 10", newName: "TOP",
+			want: map[string]string{"main.thrift": strings.ReplaceAll(localValues, "MAX", "TOP")},
+		},
+		{
+			name:  "local enum in map values and defaults",
+			files: map[string]string{"shared.thrift": "", "main.thrift": localValues},
+			file:  "main.thrift", at: "Color {", newName: "Hue",
+			want: map[string]string{"main.thrift": strings.ReplaceAll(localValues, "Color", "Hue")},
+		},
+		{
+			name:  "local enum onto an include alias",
+			files: map[string]string{"shared.thrift": "", "main.thrift": localValues},
+			file:  "main.thrift", at: "Color {", newName: "shared",
+			blockedAt: [2]string{"main.thrift", "Color.RED}"},
+		},
+		{
+			name: "value that reads as an include const and a local enum value",
+			files: map[string]string{
+				"shared.thrift": "const i32 MAX = 10\n",
+				"main.thrift":   "include \"shared.thrift\"\n\nenum shared {\n  MAX = 1,\n}\n\nconst i32 L = shared.MAX\n",
+			},
+			file: "shared.thrift", at: "MAX", newName: "TOP",
+			blockedAt: [2]string{"main.thrift", "MAX\n"},
+		},
+		{
+			name: "include const named like a value of the expected enum",
+			files: map[string]string{
+				"shared.thrift": "const i32 RED = 10\n",
+				"main.thrift":   "include \"shared.thrift\"\n\nenum Color {\n  RED = 1,\n}\n\nconst Color DEFAULT = shared.RED\n",
+			},
+			file: "shared.thrift", at: "RED", newName: "TOP",
+			blockedAt: [2]string{"main.thrift", "RED\n"},
+		},
+		{
+			name: "include const used under an annotated primitive type",
+			files: map[string]string{
+				"shared.thrift": "const i32 MAX = 10\n",
+				"main.thrift":   "include \"shared.thrift\"\n\nconst i32 (foo = \"bar\") L = shared.MAX\n",
+			},
+			file: "shared.thrift", at: "MAX", newName: "TOP",
+			want: map[string]string{
+				"shared.thrift": "const i32 TOP = 10\n",
+				"main.thrift":   "include \"shared.thrift\"\n\nconst i32 (foo = \"bar\") L = shared.TOP\n",
+			},
+		},
+		{
+			name: "local enum named like an include alias without that value",
+			files: map[string]string{
+				"shared.thrift": "const i32 MAX = 10\n",
+				"main.thrift":   "include \"shared.thrift\"\n\nenum shared {\n  OTHER = 1,\n}\n\nconst i32 L = shared.MAX\n",
+			},
+			file: "main.thrift", at: "shared {", newName: "Local",
+			want: map[string]string{
+				"main.thrift": "include \"shared.thrift\"\n\nenum Local {\n  OTHER = 1,\n}\n\nconst i32 L = shared.MAX\n",
+			},
+		},
+		{
+			name: "tainted reference through an intact include of another file with the same stem",
+			files: map[string]string{
+				"one/shared.thrift": sharedUser,
+				"one/good.thrift":   goodUser,
+				"two/shared.thrift": "struct User {\n  1: string id,\n}\n",
+				"two/bad.thrift":    "include \"shared.thrift\"\n\nstruct Bad {\n  1: shared.User user\n  2: i32 = ,\n}\n",
+			},
+			file: "one/shared.thrift", at: "User {", newName: "Person",
+			want: map[string]string{
+				"one/shared.thrift": "struct Person {\n  1: string name,\n}\n",
+				"one/good.thrift":   strings.Replace(goodUser, "shared.User", "shared.Person", 1),
+			},
+		},
+		{
+			name: "local enum named like an include alias used as alias.VALUE",
+			files: map[string]string{
+				"shared.thrift": "const i32 MAX = 10\n",
+				"main.thrift":   "include \"shared.thrift\"\n\nenum shared {\n  MAX = 1,\n}\n\nconst i32 L = shared.MAX\n",
+			},
+			file: "main.thrift", at: "shared {", newName: "Level",
+			blockedAt: [2]string{"main.thrift", "MAX\n"},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			root := t.TempDir()
+			for rel, src := range tt.files {
+				path := filepath.Join(root, filepath.FromSlash(rel))
+				if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(path, []byte(src), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m := NewManager(Options{WorkspaceRoots: []string{root}})
+			defer m.Close()
+			if err := m.RescanWorkspace(context.Background()); err != nil {
+				t.Fatalf("RescanWorkspace: %v", err)
+			}
+
+			path := filepath.Join(root, tt.file)
+			doc := mustDocument(t, mustSnapshot(t, m), path)
+			result, _, err := m.Rename(context.Background(), QueryDocument{
+				URI:        doc.URI,
+				Version:    doc.Version,
+				Generation: doc.Generation,
+			}, mustUTF16PositionForSubstring(t, testutil.ReadFile(t, path), tt.at), tt.newName)
+
+			if tt.want == nil {
+				if !errors.Is(err, ErrRenameBlocked) {
+					t.Fatalf("Rename error=%v, want %v (result %+v)", err, ErrRenameBlocked, result)
+				}
+				blockedPath := filepath.Join(root, filepath.FromSlash(tt.blockedAt[0]))
+				wantStart := strings.Index(tt.files[tt.blockedAt[0]], tt.blockedAt[1])
+				for _, blocker := range result.Blockers {
+					if blocker.Code == DiagnosticRenameCollision && strings.HasSuffix(blocker.URI, filepath.ToSlash(blockedPath)) && int(blocker.Span.Start) == wantStart {
+						return
+					}
+				}
+				t.Fatalf("Rename blockers=%+v, want a collision blocker at %s offset %d", result.Blockers, tt.blockedAt[0], wantStart)
+			}
+
+			if err != nil {
+				t.Fatalf("Rename: %v (blockers %+v)", err, result)
+			}
+			got := make(map[string]string, len(result.Documents))
+			for _, edited := range result.Documents {
+				editedPath, err := filePathFromDocumentURI(edited.URI)
+				if err != nil {
+					t.Fatal(err)
+				}
+				rel, err := filepath.Rel(root, editedPath)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got[filepath.ToSlash(rel)] = string(applyRenameEdits(t, editedPath, edited.Edits))
+			}
+			if len(got) != len(tt.want) {
+				t.Fatalf("Rename edited %d documents %v, want %d", len(got), got, len(tt.want))
+			}
+			for rel, want := range tt.want {
+				if got[rel] != want {
+					t.Fatalf("renamed %s =\n%s\nwant\n%s", rel, got[rel], want)
+				}
+			}
+		})
+	}
+}
+
+func TestManagerReferencesIncludeValueUses(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	shared := "enum Color {\n  RED = 1,\n}\n\nconst i32 MAX = 10\n"
+	main := "include \"shared.thrift\"\n\n" +
+		"const shared.Color C = shared.Color.RED\n" +
+		"const list<i32> L = [shared.MAX]\n" +
+		"struct S {\n  1: i32 n = shared.MAX,\n}\n"
+	for name, src := range map[string]string{"shared.thrift": shared, "main.thrift": main} {
+		if err := os.WriteFile(filepath.Join(root, name), []byte(src), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m := NewManager(Options{WorkspaceRoots: []string{root}})
+	defer m.Close()
+	if err := m.RescanWorkspace(context.Background()); err != nil {
+		t.Fatalf("RescanWorkspace: %v", err)
+	}
+
+	sharedPath := filepath.Join(root, "shared.thrift")
+	doc := mustDocument(t, mustSnapshot(t, m), sharedPath)
+	for needle, want := range map[string][]string{
+		"MAX":     {"shared.MAX", "shared.MAX"},
+		"Color {": {"shared.Color", "shared.Color"},
+	} {
+		refs, _, err := m.References(context.Background(), QueryDocument{
+			URI:        doc.URI,
+			Version:    doc.Version,
+			Generation: doc.Generation,
+		}, mustUTF16PositionForSubstring(t, []byte(shared), needle), false)
+		if err != nil {
+			t.Fatalf("References(%q): %v", needle, err)
+		}
+		got := make([]string, 0, len(refs))
+		for _, ref := range refs {
+			got = append(got, locationText(t, ref))
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("References(%q) texts=%q, want %q", needle, got, want)
+		}
+	}
 }
