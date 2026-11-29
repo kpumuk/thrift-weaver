@@ -19,6 +19,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- `thrift.server.path` now overrides managed install: when it points to an existing file, the extension runs that binary and no longer checks for or downloads a managed `thriftls`. If you have this setting filled in and have been running the managed binary, the extension now starts the binary at your path instead; clear the setting to keep using managed install. A path with no file behind it shows a warning naming the path and uses managed install.
 - Managed install no longer downloads `thriftls` again on every start, restart, or `thrift.*` setting change when the manifest still points at the installed version; it only checks the manifest.
 - When the manifest or a new `thriftls` archive cannot be downloaded or verified, the extension now starts the previously installed managed `thriftls` and logs a warning, instead of starting no language server.
 - Managed install no longer keeps an unused copy of every installed version under `managed-thriftls/versions/`, and removes that directory after the next update.

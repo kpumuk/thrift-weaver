@@ -204,7 +204,7 @@ Key settings:
 - `thrift.managedInstall.manifestUrl`.
 - `thrift.managedInstall.allowInsecureHttp`.
 
-Managed install is on by default. If it fails and `thrift.server.path` is set, the extension uses that path.
+Managed install is on by default. Setting `thrift.server.path` to an existing `thriftls` binary overrides it: the extension runs that binary and skips managed install. If the configured path does not exist, the extension warns and uses managed install.
 
 ## Config Notes
 

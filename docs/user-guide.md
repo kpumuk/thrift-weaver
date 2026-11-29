@@ -13,7 +13,7 @@ This document covers how to use:
 
 Current status:
 - `thriftfmt`, `thriftlint`, and `thriftls` are usable now
-- VS Code extension supports both managed `thriftls` install and external `thriftls` path fallback
+- VS Code extension supports both managed `thriftls` install and a user-provided `thriftls` path that overrides it
 
 ## Install / Build
 
@@ -282,13 +282,15 @@ code --install-extension thrift-weaver-vscode-<version>.vsix --force
 ### Configure `thriftls`
 
 Current behavior:
-- managed install is enabled by default and attempts to download/install `thriftls` using the configured manifest
-- if managed install fails and `thrift.server.path` is configured, the extension falls back to that external binary
-- if both managed install and external path are unavailable, the extension shows an actionable warning/error
+- when `thrift.server.path` points to an existing file, the extension runs that binary and makes no managed-install requests (no manifest check, no download)
+- when `thrift.server.path` is empty, managed install (enabled by default) downloads/installs `thriftls` using the configured manifest
+- when `thrift.server.path` is set but no file exists there, the extension shows a warning naming the path and uses managed install if it is enabled
+- if neither an existing `thrift.server.path` nor managed install yields a server, the extension shows an actionable warning/error
+- the `Weaver for Apache Thrift` output channel logs which binary started and why (`source=external` or `source=managed`)
 
 Useful settings:
 
-- `thrift.server.path`: path to `thriftls`
+- `thrift.server.path`: path to `thriftls`; when set to an existing file it overrides managed install
 - `thrift.server.args`: extra args for `thriftls`
 - `thrift.workspace.indexWorkers`: maximum parallel workers used for workspace indexing (`0` = server default)
 - `thrift.workspace.maxFiles`: maximum number of `.thrift` files indexed in the workspace (`0` = server default of 10,000)
@@ -335,7 +337,7 @@ If the extension command is missing or features are not working:
 
 ### External path
 
-Use `thrift.server.path` and manage the binary yourself.
+Set `thrift.server.path` and manage the binary yourself. An existing path overrides managed install, so the extension never downloads or updates `thriftls` while it is set.
 
 Best for:
 
@@ -352,7 +354,7 @@ Managed behavior:
 - selects artifact via `thriftls-manifest.json`
 - verifies SHA-256 checksum before install
 - preserves last-known-good binary on failed update
-- falls back to `thrift.server.path` when configured and managed install fails
+- runs only when `thrift.server.path` is empty or names a file that does not exist
 
 Release pipeline support already exists:
 

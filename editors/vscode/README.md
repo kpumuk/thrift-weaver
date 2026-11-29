@@ -19,7 +19,7 @@
 - See errors while you type.
 - Format whole files or a selected range.
 - Use symbols, folds, and semantic tokens.
-- Run with managed `thriftls` or your own `thriftls` path.
+- Run with managed `thriftls` or your own `thriftls` path, which overrides managed install.
 
 ## Install
 
@@ -51,6 +51,7 @@ code --install-extension thrift-weaver-vscode-<version>.vsix --force
 
 > [!IMPORTANT]
 > Managed install is on by default. The extension downloads a matching `thriftls` binary and checks its SHA-256 hash.
+> When `thrift.server.path` points to an existing file, the extension runs that binary instead and skips managed install.
 
 ## Features
 
@@ -82,7 +83,7 @@ Main settings:
 
 ```json
 {
-  // Path to local thriftls (empty = managed install path)
+  // Path to local thriftls; overrides managed install when the file exists (empty = managed install)
   "thrift.server.path": "",
   // Extra args for thriftls
   "thrift.server.args": [],
@@ -132,7 +133,7 @@ Managed install flow:
 1. Check `thrift.managedInstall.manifestUrl`.
 2. Use HTTPS unless this is local testing.
 3. Check network access from VS Code.
-4. Set `thrift.server.path` as fallback.
+4. Set `thrift.server.path` to your own `thriftls` binary; it overrides managed install.
 
 ### Server starts, then stops
 

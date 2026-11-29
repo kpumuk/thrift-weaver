@@ -872,7 +872,11 @@ v1 decision (managed install):
 - Publish per-platform `thriftls` binaries as release artifacts.
 - VS Code extension downloads/installs the matching `thriftls` binary on demand (or via explicit command), similar to established Go tool installation flows.
 - Store managed binaries in extension-managed storage/cache.
-- Allow override via user-specified external path (`thrift.server.path`).
+- Allow override via user-specified external path (`thrift.server.path`):
+  - when `thrift.server.path` names an existing file, the extension runs it and makes no managed-install request (no manifest fetch, no download)
+  - when it is empty, the extension uses managed install (if enabled)
+  - when it is set but no file exists there, the extension warns with the configured path and uses managed install (if enabled)
+  - the extension logs which binary it starts and whether it came from `thrift.server.path` or managed install
 - Optional in v1 if CI/toolchain is ready: Windows `arm64` artifact publication.
 
 Managed install contract (normative v1):
@@ -893,7 +897,7 @@ Managed install contract (normative v1):
   - replace managed binary via atomic rename where supported
   - preserve last-known-good binary for rollback on failed update
 - Archive extraction (if used) must reject path traversal entries and unexpected file layouts.
-- Extension must clearly surface offline/download/verification errors and allow manual `thrift.server.path` fallback.
+- Extension must clearly surface offline/download/verification errors and point users to the `thrift.server.path` override.
 - Artifact signing/provenance verification (e.g., signatures/attestations) is recommended and may be added before beta if release automation is ready; v1 minimum requirement is checksum verification.
 
 Tradeoffs:
@@ -1261,7 +1265,7 @@ Rejected because editor integration is a primary requirement and affects parser 
 
 1. Implement engine and CLI first (`thriftfmt`) to stabilize formatting semantics.
 2. Add `thriftls` on top of same engine.
-3. Ship VS Code extension with managed `thriftls` install (plus external-path fallback).
+3. Ship VS Code extension with managed `thriftls` install (plus external-path override).
 4. Iterate on editor features (semantic tokens, code actions, navigation).
 
 ## Appendix: Initial Implementation Order (Detailed)
