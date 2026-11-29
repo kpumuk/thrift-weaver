@@ -86,7 +86,7 @@
         "thrift.server.path": {
           "type": "string",
           "default": "",
-          "markdownDescription": "Path to a `thriftls` binary. When empty, the extension will use managed install."
+          "markdownDescription": "Path to a `thriftls` binary. When it points to an existing file, the extension runs that binary and skips managed install. When empty, or when no file exists at the path, the extension uses managed install."
         },
         "thrift.server.args": {
           "type": "array",

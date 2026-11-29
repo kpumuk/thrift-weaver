@@ -8,27 +8,35 @@ export type ResolveServerPathConfig = {
 export type ResolveServerPathDeps = {
   externalPathExists: (path: string) => boolean;
   installManaged: () => Promise<string>;
-  onManagedFailure?: (err: unknown) => void;
 };
 
 export type ResolveServerPathResult = {
   source: ServerPathSource;
   path: string;
   managedError?: unknown;
+  // Set when thrift.server.path is configured but no file exists there.
+  missingExternalPath?: string;
 };
 
+// thrift.server.path is an override: when it names an existing file, that
+// binary runs and managed install is not attempted. A configured path that
+// does not exist falls through to managed install (when enabled) and is
+// reported in missingExternalPath so the caller can warn about it.
 export async function resolveServerPath(
   config: ResolveServerPathConfig,
   deps: ResolveServerPathDeps,
 ): Promise<ResolveServerPathResult> {
   const externalPath = config.externalPath.trim();
-  const hasExternal = externalPath !== '' && deps.externalPathExists(externalPath);
-
-  if (!config.managedEnabled) {
-    if (hasExternal) {
+  let missingExternalPath: string | undefined;
+  if (externalPath !== '') {
+    if (deps.externalPathExists(externalPath)) {
       return { source: 'external', path: externalPath };
     }
-    return { source: 'none', path: '' };
+    missingExternalPath = externalPath;
+  }
+
+  if (!config.managedEnabled) {
+    return { source: 'none', path: '', missingExternalPath };
   }
 
   try {
@@ -36,12 +44,8 @@ export async function resolveServerPath(
     if (managedPath === '') {
       throw new Error('managed install returned empty path');
     }
-    return { source: 'managed', path: managedPath };
+    return { source: 'managed', path: managedPath, missingExternalPath };
   } catch (err) {
-    deps.onManagedFailure?.(err);
-    if (hasExternal) {
-      return { source: 'external', path: externalPath, managedError: err };
-    }
-    return { source: 'none', path: '', managedError: err };
+    return { source: 'none', path: '', managedError: err, missingExternalPath };
   }
 }

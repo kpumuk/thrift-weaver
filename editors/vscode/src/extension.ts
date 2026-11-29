@@ -118,9 +118,17 @@ async function startLanguageClient(context: vscode.ExtensionContext, reason: str
     },
   );
 
+  const missingPath = resolved.missingExternalPath;
+  if (missingPath !== undefined) {
+    logWarn(
+      `thrift.server.path is set but no file exists at ${missingPath}; ${
+        config.managedInstallEnabled ? 'trying managed install instead' : 'managed install is disabled'
+      }`,
+    );
+  }
   if (resolved.source === 'none') {
     if (resolved.managedError) {
-      await notifyManagedInstallFailure(formatError(resolved.managedError));
+      await notifyManagedInstallFailure(formatError(resolved.managedError), missingPath);
       logError(`language server not started (${reason}): managed install failed: ${formatError(resolved.managedError)}`);
       return;
     }
@@ -128,10 +136,16 @@ async function startLanguageClient(context: vscode.ExtensionContext, reason: str
     logInfo(`language server not started (${reason}): no managed or external server path available`);
     return;
   }
-  if (resolved.source === 'external' && resolved.managedError) {
-    await notifyManagedInstallFallback(formatError(resolved.managedError), resolved.path);
-    logError(`managed install failed; using external thriftls fallback: ${resolved.path}`);
+  if (resolved.source === 'managed' && missingPath !== undefined) {
+    // Not awaited: the warning must not hold up starting the managed server.
+    void notifyServerPathNotFound(missingPath);
   }
+  const sourceDetail =
+    resolved.source === 'external'
+      ? 'thrift.server.path is set; managed install skipped'
+      : missingPath !== undefined
+        ? 'thrift.server.path not found'
+        : 'thrift.server.path is empty';
 
   const serverArgs = buildServerArgs(config.serverArgs, {
     indexWorkers: config.workspaceIndexWorkers,
@@ -167,7 +181,7 @@ async function startLanguageClient(context: vscode.ExtensionContext, reason: str
 
   try {
     logInfo(
-      `starting language server (${reason}, source=${resolved.source}): ${resolved.path}${
+      `starting language server (${reason}, source=${resolved.source}, ${sourceDetail}): ${resolved.path}${
         serverArgs.length > 0 ? ` ${serverArgs.join(' ')}` : ''
       }`,
     );
@@ -263,17 +277,21 @@ async function notifyServerStartFailure(message: string): Promise<void> {
   await maybeOpenThriftServerPathSettings(action);
 }
 
-async function notifyManagedInstallFailure(message: string): Promise<void> {
+async function notifyManagedInstallFailure(message: string, missingPath: string | undefined): Promise<void> {
+  const pathHint =
+    missingPath !== undefined
+      ? `No file exists at the configured thrift.server.path (${missingPath}); set it to an existing thriftls binary.`
+      : 'Set thrift.server.path to a thriftls binary to use your own build instead.';
   const action = await vscode.window.showErrorMessage(
-    `Weaver for Apache Thrift: managed thriftls install failed: ${message}. Configure thrift.server.path as a fallback.`,
+    `Weaver for Apache Thrift: managed thriftls install failed: ${message}. ${pathHint}`,
     openSettingsAction,
   );
   await maybeOpenThriftServerPathSettings(action);
 }
 
-async function notifyManagedInstallFallback(message: string, fallbackPath: string): Promise<void> {
+async function notifyServerPathNotFound(missingPath: string): Promise<void> {
   const action = await vscode.window.showWarningMessage(
-    `Weaver for Apache Thrift: managed thriftls install failed (${message}). Using configured thrift.server.path: ${fallbackPath}.`,
+    `Weaver for Apache Thrift: thrift.server.path is set to ${missingPath}, but no file exists there. Using the managed thriftls install instead.`,
     openSettingsAction,
   );
   await maybeOpenThriftServerPathSettings(action);
