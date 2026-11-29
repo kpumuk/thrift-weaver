@@ -72,6 +72,43 @@ service API {
 	}
 }
 
+func TestFieldIDUniqueRuleComparesIDsLikeThriftCompiler(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		a, b string
+		dup  bool
+	}{
+		{name: "leading zero is decimal, not octal", a: "8", b: "010", dup: false},
+		{name: "leading zero matches decimal", a: "10", b: "010", dup: true},
+		{name: "hex matches decimal", a: "16", b: "0x10", dup: true},
+		{name: "upper-case hex matches decimal", a: "0X1f", b: "31", dup: true},
+		{name: "plus sign matches unsigned", a: "+1", b: "1", dup: true},
+		{name: "minus sign differs from unsigned", a: "-1", b: "1", dup: false},
+		{name: "negative hex matches negative decimal", a: "-0x10", b: "-16", dup: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			tree := mustParseTree(t, "struct S {\n  "+tt.a+": string a,\n  "+tt.b+": string b,\n}\n")
+			diags, err := FieldIDUniqueRule{}.Run(context.Background(), tree)
+			if err != nil {
+				t.Fatalf("Run: %v", err)
+			}
+			want := 0
+			if tt.dup {
+				want = 2
+			}
+			if len(diags) != want {
+				t.Fatalf("ids %q and %q: diagnostic count=%d, want %d: %+v", tt.a, tt.b, len(diags), want, diags)
+			}
+		})
+	}
+}
+
 func TestFieldNameUniqueRule(t *testing.T) {
 	t.Parallel()
 

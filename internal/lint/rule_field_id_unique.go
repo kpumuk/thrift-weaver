@@ -48,8 +48,19 @@ func normalizedIntegerLiteral(raw string) string {
 		return ""
 	}
 
+	// Match the Apache Thrift lexer: an optional sign, then hex digits after
+	// 0x/0X or decimal digits otherwise. A leading zero does not mean octal.
+	sign, digits := "", raw
+	if raw[0] == '+' || raw[0] == '-' {
+		sign, digits = raw[:1], raw[1:]
+	}
+	base := 10
+	if strings.HasPrefix(digits, "0x") || strings.HasPrefix(digits, "0X") {
+		digits, base = digits[2:], 16
+	}
+
 	var value big.Int
-	if _, ok := value.SetString(raw, 0); ok {
+	if _, ok := value.SetString(sign+digits, base); ok {
 		return value.Text(10)
 	}
 	return raw
