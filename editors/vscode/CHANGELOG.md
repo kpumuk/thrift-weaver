@@ -13,6 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+
+## [v0.4.1] - 2026-12-02
+
 ### Fixed
 
 - Workspace symbol search no longer slows down quadratically with the number of symbols in a file (4,000 structs took about 1.5 s, now about 0.02 s), and a `.thrift` file deleted outside the editor no longer makes workspace symbols, go to definition, and find references fail with "no such file or directory"; results in that file are left out instead.
@@ -163,7 +166,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Shipped extension packages as `.vsix` assets on GitHub releases.
 
-[Unreleased]: https://github.com/kpumuk/thrift-weaver/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/kpumuk/thrift-weaver/compare/v0.4.1...HEAD
+[v0.4.1]: https://github.com/kpumuk/thrift-weaver/compare/v0.4.0...v0.4.1
 [v0.4.0]: https://github.com/kpumuk/thrift-weaver/compare/v0.3.5...v0.4.0
 [v0.3.5]: https://github.com/kpumuk/thrift-weaver/compare/v0.3.4...v0.3.5
 [v0.3.4]: https://github.com/kpumuk/thrift-weaver/compare/v0.3.3...v0.3.4
