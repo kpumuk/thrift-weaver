@@ -137,7 +137,7 @@ func (WorkspaceServiceSemanticsRule) RunWorkspace(ctx context.Context, view *ind
 		}
 
 		switch ref.Context {
-		case index.ReferenceKindType, index.ReferenceKindOpaque:
+		case index.ReferenceKindType, index.ReferenceKindValue, index.ReferenceKindOpaque:
 			continue
 		case index.ReferenceKindServiceExtends:
 			appendWorkspaceServiceDiagnostic(ref, DiagnosticServiceExtendsUnknown, "extended service is unknown in the workspace", DiagnosticServiceExtendsNotService, "extended declaration must be a service", &out)

@@ -20,7 +20,7 @@ func (s *Server) PrepareRename(ctx context.Context, p PrepareRenameParams) (*Pre
 
 	result, _, err := manager.PrepareRename(ctx, doc, utf16PositionFromLSP(p.Position))
 	if err != nil {
-		return nil, renameQueryError(err, blockersFromPrepareRename(result))
+		return nil, s.renameQueryError(err, blockersFromPrepareRename(result))
 	}
 
 	location, err := s.lspLocationFromIndexLocation(index.Location{URI: doc.URI, Span: result.Span})
@@ -42,12 +42,12 @@ func (s *Server) Rename(ctx context.Context, p RenameParams) (*WorkspaceEdit, er
 
 	result, _, err := manager.Rename(ctx, doc, utf16PositionFromLSP(p.Position), p.NewName)
 	if err != nil {
-		return nil, renameQueryError(err, blockersFromRename(result))
+		return nil, s.renameQueryError(err, blockersFromRename(result))
 	}
 	return s.workspaceEditFromRenameResult(result)
 }
 
-func renameQueryError(err error, blockers []index.IndexDiagnostic) error {
+func (s *Server) renameQueryError(err error, blockers []index.IndexDiagnostic) error {
 	if len(blockers) == 0 {
 		return err
 	}
@@ -56,7 +56,7 @@ func renameQueryError(err error, blockers []index.IndexDiagnostic) error {
 		return err
 	}
 
-	message := blockerMessages(blockers)
+	message := s.blockerMessages(blockers)
 	if message == "" {
 		return err
 	}
@@ -77,14 +77,38 @@ func blockersFromRename(result *index.RenameResult) []index.IndexDiagnostic {
 	return result.Blockers
 }
 
-func blockerMessages(blockers []index.IndexDiagnostic) string {
-	parts := make([]string, 0, len(blockers))
+// maxBlockersInError caps how many rename blockers an error message lists, so
+// a rename blocked by thousands of sites neither reads their files once per
+// site nor returns an unreadable message.
+const maxBlockersInError = 5
+
+// blockerMessages joins the first maxBlockersInError blocker messages, each
+// followed by the 1-based line and column it points at when the span maps to
+// one, and counts the rest.
+func (s *Server) blockerMessages(blockers []index.IndexDiagnostic) string {
+	parts := make([]string, 0, min(len(blockers), maxBlockersInError))
+	total := 0
 	for _, blocker := range blockers {
-		if msg := strings.TrimSpace(blocker.Message); msg != "" {
-			parts = append(parts, msg)
+		msg := strings.TrimSpace(blocker.Message)
+		if msg == "" {
+			continue
 		}
+		total++
+		if len(parts) == maxBlockersInError {
+			continue
+		}
+		if blocker.URI != "" {
+			if location, err := s.lspLocationFromIndexLocation(index.Location{URI: blocker.URI, Span: blocker.Span}); err == nil {
+				msg = fmt.Sprintf("%s (%s:%d:%d)", msg, blocker.URI, location.Range.Start.Line+1, location.Range.Start.Character+1)
+			}
+		}
+		parts = append(parts, msg)
 	}
-	return strings.Join(parts, "; ")
+	message := strings.Join(parts, "; ")
+	if total > len(parts) {
+		message += fmt.Sprintf("; and %d more", total-len(parts))
+	}
+	return message
 }
 
 func (s *Server) workspaceEditFromRenameResult(result *index.RenameResult) (*WorkspaceEdit, error) {

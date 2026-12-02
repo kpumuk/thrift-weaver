@@ -40,7 +40,10 @@ const (
 	ReferenceKindType           ReferenceKind = "type"
 	ReferenceKindServiceExtends ReferenceKind = "service_extends"
 	ReferenceKindThrowsType     ReferenceKind = "throws_type"
-	ReferenceKindOpaque         ReferenceKind = "opaque"
+	// ReferenceKindValue marks an identifier in a constant value, such as a
+	// const initializer or a field default, naming a const or an enum.
+	ReferenceKindValue  ReferenceKind = "value"
+	ReferenceKindOpaque ReferenceKind = "opaque"
 )
 
 // IncludeStatus describes how an include edge resolved.

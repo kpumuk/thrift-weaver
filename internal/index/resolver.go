@@ -256,6 +256,10 @@ func bindReferencesForSummary(summary *DocumentSummary, byDocument map[DocumentK
 			ref.Binding = BindingResult{Status: BindingStatusTainted, Reason: "reference site is tainted by parser recovery"}
 			continue
 		}
+		if ref.Binding.Status == BindingStatusAmbiguous {
+			// Summary extraction found a second reading, see appendValueReference.
+			continue
+		}
 
 		if ref.Qualifier == "" {
 			ref.Binding = bindAgainstSymbols(byDocument[summary.Key][ref.Name], ref.ExpectedKinds)

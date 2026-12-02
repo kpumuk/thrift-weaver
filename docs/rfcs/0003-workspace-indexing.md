@@ -60,6 +60,7 @@ The index must therefore be a shared engine package, not an LSP-only cache.
   - type positions
   - service `extends`
   - `throws` clauses
+  - constant values (const initializers, field defaults, and their list and map elements)
   - other `scoped_identifier` sites recorded as typed reference candidates for future features
 - Add workspace-aware lint execution without regressing current single-document diagnostics.
 - Add LSP support for:
@@ -326,7 +327,12 @@ Summary extraction rules:
   - function return types
   - service `extends`
   - `throws` clause parameter types
+  - constant values: every `scoped_identifier` that is a `const_value`, including list and map elements and field defaults
+- constant values follow the compiler's lookup: `MAX` names local const `MAX`; `alias.MAX` names const `MAX` of include `alias` when the document has an include with that alias, and otherwise `Color.RED` names local enum `Color`; `alias.Color.RED` names enum `Color` of include `alias`; longer names are not recorded
+- a value site spans only the declaration it names (`alias.Color` of `alias.Color.RED`), so rename rewrites the declaration name and leaves the enum value name alone; enum values themselves are not indexed
+- a constant reading (`MAX` or `alias.MAX`) binds as ambiguous when the compiler could read it another way: when the type declared by the enclosing const or field names a user type anywhere, because the compiler looks a value of enum type up by its last part among that enum's values (`const Color C = shared.RED` names `Color.RED`), and when the document declares an enum named `alias` with a value `MAX`; such sites are left out of references and block rename of the const
 - other `scoped_identifier` sites may be recorded as opaque future reference candidates but are not bound in M7-M9
+- in a document with parse errors, every `scoped_identifier` inside a recovery region that no bound context recorded (for example, a type whose declaration recovery dropped) is recorded as an opaque tainted site, so rename can refuse instead of missing it
 - mark a candidate as tainted when its binding context intersects parser recovery or missing nodes
 - preserve source spans so diagnostics and edits map back to the existing tree/line index machinery
 
@@ -540,7 +546,10 @@ Refactor behavior:
 - `prepareRename` requires an exact declaration binding but does not require opportunistic discovery to be complete
 - `rename` requires an exact declaration binding plus discovery-complete coverage for the in-scope workspace set; a coverage gap counts as incomplete coverage, because the skipped file could reference the target
 - rename must fail when any affected declaration or reference site is tainted or ambiguous
+- a reference site is affected when it is not bound to the target but may name it: its name matches and it is unqualified in the target's document, or qualified by an include alias that resolves to the target's document, or, in a document with parse errors that records no include with that alias, qualified by the alias the target's document would have; rename names each such site with its reason (tainted, ambiguous, or not bound exactly) and location
 - rename must fail closed when `newName` does not lex as a standalone Thrift identifier, is a reserved keyword, contains qualification separators, or would make any rewritten binding ambiguous under the post-rename snapshot
+- rename must fail closed when the target's document already declares `newName` in the same name group, whether or not the target has references: types (`typedef`, `enum`, `senum`, `struct`, `union`, `exception`, `service`) share one group, as the compiler requires type names to be unique, and consts form another, so a const may share a name with a type
+- renaming an enum must fail closed when `newName` is an include alias of its document and a value such as `Color.RED` uses it, because `newName.RED` would read as a constant of that include
 - `definition` may succeed as soon as the queried binding is exact inside the loaded graph
 - `references` must return `ErrWorkspaceIncomplete` rather than partial results when reverse-dependency coverage is not yet discovery-complete
 - once discovery is complete, `references` answers best-effort over the indexed files even when the snapshot has a coverage gap; it is read-only navigation, and the skipped files are already reported (see Discovery behavior for bad entries), while `rename` stays blocked because a missed site would leave broken code
@@ -716,7 +725,7 @@ Protocol rules:
 - `textDocument/definition` may succeed before opportunistic discovery finishes
 - `textDocument/references` and `textDocument/rename` may return `RequestFailed` with an explicit "workspace discovery incomplete" reason until exact coverage is available
 - `workspace/symbol` searches the currently loaded graph and may widen results as opportunistic discovery progresses
-- stale, incomplete, or blocked rename operations return `RequestFailed` with a concrete reason
+- stale, incomplete, or blocked rename operations return `RequestFailed` with a concrete reason; the message lists the first five rename blockers, each followed by its `uri:line:column` when the location can be mapped, and counts the rest
 - `workspace/symbol`, `textDocument/definition`, and `textDocument/references` leave out results in a closed indexed file that can no longer be read from disk, such as one deleted before its watcher event, and log a warning; `textDocument/rename` fails instead, because a workspace edit without that file would leave broken references
 - `textDocument/references` and `textDocument/rename` failures for incomplete coverage name the failed scan's error, and `textDocument/rename` failures name the skipped coverage-gap files, in the `RequestFailed` message
 - `thriftls` accepts `--workspace-max-files` and `--workspace-max-file-bytes` to set `MaxFiles` and `MaxFileBytes`; `0` keeps the default, and editor clients may surface them as settings
@@ -867,4 +876,4 @@ Acceptance:
 1. Whether to expose include directories through VS Code settings before or together with M7.
    - Proposed answer: together with M7, because diagnostics correctness depends on them.
 2. Whether constants and enum members should be promoted to first-class cross-file reference targets in the same milestone as rename.
-   - Proposed answer: no; keep top-level declaration rename first, then extend with a follow-up RFC if real users need more surface area.
+   - Resolved: top-level consts and enums are bound in constant values, so their rename and references cover those uses; enum members (`RED` in `Color.RED`) stay unindexed until a follow-up RFC if real users need more surface area.

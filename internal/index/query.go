@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -397,8 +398,11 @@ func (m *Manager) planRename(qctx queryContext, target Symbol, newName string) (
 	}
 
 	references := referencesForTarget(qctx.snapshot, target.ID)
-	blockers := renameCollisionBlockers(target, targetDoc, references, newName)
+	blockers := declarationCollisionBlockers(target, targetDoc, newName)
+	blockers = append(blockers, renameCollisionBlockers(target, targetDoc, references, newName)...)
+	blockers = append(blockers, inexactReferenceBlockers(qctx.snapshot, target, targetDoc)...)
 	if len(blockers) > 0 {
+		sortDiagnostics(blockers)
 		return nil, blockers, nil
 	}
 
@@ -485,6 +489,91 @@ func validateRenameIdentifier(target Symbol, newName string) *IndexDiagnostic {
 	return nil
 }
 
+// declarationCollisionBlockers refuses a rename that would declare newName
+// twice in the target's document, whether or not anything references the
+// target. Thrift requires type names to be unique within a document and keeps
+// constants apart, so a const may share a name with a type.
+func declarationCollisionBlockers(target Symbol, targetDoc *DocumentSummary, newName string) []IndexDiagnostic {
+	var blockers []IndexDiagnostic
+	for _, symbol := range targetDoc.Declarations {
+		if symbol.ID == target.ID || symbol.Name != newName || (symbol.Kind == SymbolKindConst) != (target.Kind == SymbolKindConst) {
+			continue
+		}
+		blockers = append(blockers, renameBlocker(
+			symbol.URI,
+			DiagnosticRenameCollision,
+			fmt.Sprintf("rename would declare %s twice: %s %s is already declared here", newName, symbol.Kind, newName),
+			symbol.NameSpan,
+		))
+	}
+	return blockers
+}
+
+// inexactReferenceBlockers refuses a rename while any reference site that may
+// name the target is tainted, ambiguous, or otherwise not bound to it. Only
+// bound sites are rewritten, so such a site would keep the old name.
+func inexactReferenceBlockers(snapshot *WorkspaceSnapshot, target Symbol, targetDoc *DocumentSummary) []IndexDiagnostic {
+	targetAlias := strings.TrimSuffix(path.Base(targetDoc.URI), path.Ext(targetDoc.URI))
+	var blockers []IndexDiagnostic
+	for _, key := range sortedDocumentKeys(snapshot.Documents) {
+		doc := snapshot.Documents[key]
+		if doc == nil {
+			continue
+		}
+		for _, ref := range doc.References {
+			if ref.Binding.Status == BindingStatusBound || !referenceMayNameTarget(doc, ref, target, targetAlias) {
+				continue
+			}
+			var reason string
+			switch ref.Binding.Status {
+			case BindingStatusTainted:
+				reason = "is tainted by parser recovery"
+			case BindingStatusAmbiguous:
+				reason = "is ambiguous: " + ref.Binding.Reason
+			case BindingStatusBound, BindingStatusUnknown, BindingStatusUnresolved, BindingStatusUnsupported:
+				reason = "does not bind exactly: " + ref.Binding.Reason
+			}
+			blockers = append(blockers, renameBlocker(
+				ref.URI,
+				DiagnosticRenameCollision,
+				fmt.Sprintf("rename would leave %s unchanged: this reference to %s %s", ref.RawText, target.Name, reason),
+				renameReferenceSpan(ref),
+			))
+		}
+	}
+	return blockers
+}
+
+// referenceMayNameTarget reports whether ref could name target under some
+// reading of its qualifier: unqualified in the target's document, qualified
+// by an include alias that resolves to the target's document, or, in a
+// document with parse errors that records no include with that alias because
+// recovery may have dropped it, qualified by the alias the target's document
+// would have.
+func referenceMayNameTarget(doc *DocumentSummary, ref ReferenceSite, target Symbol, targetAlias string) bool {
+	if ref.Qualifier == "" {
+		return doc.Key == target.Key && ref.Name == target.Name
+	}
+	if doc.Key == target.Key && ref.Qualifier == target.Name && target.Kind == SymbolKindEnum && ref.Context == ReferenceKindValue {
+		// alias.NAME may also read as value NAME of this enum.
+		return true
+	}
+	if ref.Name != target.Name {
+		return false
+	}
+	recorded := false
+	for _, inc := range doc.Includes {
+		if inc.Alias != ref.Qualifier {
+			continue
+		}
+		if inc.ResolvedKey == target.Key {
+			return true
+		}
+		recorded = true
+	}
+	return !recorded && doc.ParseTainted && ref.Qualifier == targetAlias
+}
+
 func renameCollisionBlockers(target Symbol, targetDoc *DocumentSummary, references []ReferenceSite, newName string) []IndexDiagnostic {
 	if targetDoc == nil {
 		return nil
@@ -502,6 +591,12 @@ func renameCollisionBlockers(target Symbol, targetDoc *DocumentSummary, referenc
 
 	blockers := make([]IndexDiagnostic, 0)
 	for _, ref := range references {
+		if ref.Context == ReferenceKindValue && ref.Qualifier == "" && target.Kind == SymbolKindEnum && hasIncludeAlias(targetDoc, newName) {
+			// Color.RED would become newName.RED, which reads as a constant of
+			// include newName.
+			blockers = append(blockers, renameBlocker(ref.URI, DiagnosticRenameCollision, "rename would make this enum value read as a constant of include "+newName, renameReferenceSpan(ref)))
+			continue
+		}
 		binding := bindAgainstSymbols(postRename[newName], ref.ExpectedKinds)
 		if binding.Status == BindingStatusBound && binding.Target == target.ID {
 			continue

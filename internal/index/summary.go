@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -87,6 +88,7 @@ func SummarizeTree(key DocumentKey, in DocumentInput, tree *syntax.Tree) (*Docum
 		}
 	}
 
+	enumValues := localEnumValues(tree)
 	forEachNamedNode(tree, func(n *syntax.Node, kind string) {
 		switch kind {
 		case "field":
@@ -103,8 +105,13 @@ func SummarizeTree(key DocumentKey, in DocumentInput, tree *syntax.Tree) (*Docum
 			appendThrowsReferences(sum, tree, n.ID)
 		case "service_definition":
 			appendServiceExtendsReference(sum, tree, n.ID)
+		case "const_value":
+			appendValueReference(sum, tree, n.ID, enumValues)
 		}
 	})
+	if sum.ParseTainted {
+		appendRecoveredReferences(sum, tree)
+	}
 
 	sortDiagnostics(sum.Diagnostics)
 	return sum, nil
@@ -243,20 +250,154 @@ func appendThrowsReferences(sum *DocumentSummary, tree *syntax.Tree, functionID 
 }
 
 func newReferenceSite(sum *DocumentSummary, tree *syntax.Tree, node *syntax.Node, context ReferenceKind, expected []SymbolKind) ReferenceSite {
-	raw := strings.TrimSpace(textForSpan(tree.Source, node.Span))
+	return newReferenceSiteForSpan(sum, tree, node, node.Span, context, expected)
+}
+
+// newReferenceSiteForSpan records the part span of the scoped identifier node
+// as a reference site, so a value such as Color.RED can reference Color alone.
+func newReferenceSiteForSpan(sum *DocumentSummary, tree *syntax.Tree, node *syntax.Node, span text.Span, context ReferenceKind, expected []SymbolKind) ReferenceSite {
+	raw := strings.TrimSpace(textForSpan(tree.Source, span))
 	qualifier, name := splitScopedIdentifier(raw)
 	return ReferenceSite{
-		ID:            newReferenceSiteID(sum.Key, context, node.Span),
+		ID:            newReferenceSiteID(sum.Key, context, span),
 		URI:           sum.URI,
 		Context:       context,
 		RawText:       raw,
 		Qualifier:     qualifier,
 		Name:          name,
-		Span:          node.Span,
+		Span:          span,
 		ExpectedKinds: cloneKinds(expected),
 		Tainted:       nodeOrAncestorHasError(tree, node.ID),
 		Binding:       BindingResult{Status: BindingStatusUnknown},
 	}
+}
+
+// appendValueReference records the declaration that an identifier in a
+// constant value names, following the compiler's lookup: MAX is a local
+// constant, shared.MAX a constant of include shared, Color.RED a value of
+// local enum Color, and shared.Color.RED a value of enum Color in include
+// shared. A two-part name is read as an include constant when the document
+// has an include with that alias.
+//
+// A constant reading is recorded as ambiguous when the compiler could read the
+// name another way: when the declared type has a user type, because a value
+// of enum type is looked up by its last part among that enum's values, and
+// when a local enum named like the alias declares a value with that name.
+func appendValueReference(sum *DocumentSummary, tree *syntax.Tree, valueID syntax.NodeID, enumValues map[string]bool) {
+	nodeID, ok := firstChildNodeIDByKind(tree, valueID, "scoped_identifier")
+	if !ok {
+		return
+	}
+	node := tree.NodeByID(nodeID)
+	var parts []text.Span
+	for _, id := range tree.ChildNodeIDs(nodeID) {
+		if child := tree.NodeByID(id); child != nil && syntax.KindName(child.Kind) == "identifier" {
+			parts = append(parts, child.Span)
+		}
+	}
+
+	span, kinds := node.Span, []SymbolKind{SymbolKindConst}
+	switch len(parts) {
+	case 1:
+	case 2:
+		if !hasIncludeAlias(sum, textForSpan(tree.Source, parts[0])) {
+			span, kinds = parts[0], []SymbolKind{SymbolKindEnum}
+		}
+	case 3:
+		span, kinds = text.Span{Start: parts[0].Start, End: parts[1].End}, []SymbolKind{SymbolKindEnum}
+	default:
+		return
+	}
+	site := newReferenceSiteForSpan(sum, tree, node, span, ReferenceKindValue, kinds)
+	if kinds[0] == SymbolKindConst {
+		switch {
+		case declaredTypeHasUserType(tree, valueID):
+			site.Binding = BindingResult{Status: BindingStatusAmbiguous, Reason: "the value may name a value of the expected enum type"}
+		case len(parts) == 2 && enumValues[textForSpan(tree.Source, node.Span)]:
+			site.Binding = BindingResult{Status: BindingStatusAmbiguous, Reason: "the value names both an include constant and a local enum value"}
+		}
+	}
+	sum.References = append(sum.References, site)
+}
+
+// declaredTypeHasUserType reports whether the const or field whose value
+// holds valueID declares a type that names a typedef, enum, or other user
+// type anywhere, including in a container.
+func declaredTypeHasUserType(tree *syntax.Tree, valueID syntax.NodeID) bool {
+	for n := tree.NodeByID(valueID); n != nil && n.Parent != syntax.NoNode; {
+		n = tree.NodeByID(n.Parent)
+		if n == nil {
+			return false
+		}
+		if kind := syntax.KindName(n.Kind); kind != "const_declaration" && kind != "field" {
+			continue
+		}
+		typeID, ok := firstDirectTypeChildNodeID(tree, n.ID)
+		return ok && typeHasUserType(tree, typeID)
+	}
+	return false
+}
+
+// typeHasUserType walks type nodes only, so annotation names, which are
+// scoped identifiers too, do not count.
+func typeHasUserType(tree *syntax.Tree, typeID syntax.NodeID) bool {
+	if hasNodeKind(tree, typeID, "scoped_identifier") {
+		return true
+	}
+	return slices.ContainsFunc(tree.ChildNodeIDs(typeID), func(id syntax.NodeID) bool {
+		return isTypeNodeKind(tree, id) && typeHasUserType(tree, id)
+	})
+}
+
+// localEnumValues returns every value the document's enums declare, written
+// Enum.VALUE.
+func localEnumValues(tree *syntax.Tree) map[string]bool {
+	out := make(map[string]bool)
+	for _, id := range tree.TopLevelDeclarationIDs() {
+		if !hasNodeKind(tree, id, "enum_definition") {
+			continue
+		}
+		enumName := textForSpan(tree.Source, firstChildSpanByKind(tree, id, "identifier"))
+		blockID, ok := firstChildNodeIDByKind(tree, id, "enum_block")
+		if !ok {
+			continue
+		}
+		for _, valueID := range tree.ChildNodeIDs(blockID) {
+			if hasNodeKind(tree, valueID, "enum_value") {
+				out[enumName+"."+textForSpan(tree.Source, firstChildSpanByKind(tree, valueID, "identifier"))] = true
+			}
+		}
+	}
+	return out
+}
+
+// appendRecoveredReferences records every scoped identifier inside a parser
+// recovery region that no other pass recorded, such as a type whose
+// declaration recovery dropped. They bind as tainted, so rename refuses
+// instead of skipping a use it cannot read reliably.
+func appendRecoveredReferences(sum *DocumentSummary, tree *syntax.Tree) {
+	recorded := make(map[text.ByteOffset]struct{}, len(sum.References))
+	for _, ref := range sum.References {
+		recorded[ref.Span.Start] = struct{}{}
+	}
+	forEachNamedNode(tree, func(n *syntax.Node, kind string) {
+		if kind != "scoped_identifier" || !nodeOrAncestorHasError(tree, n.ID) {
+			return
+		}
+		if _, ok := recorded[n.Span.Start]; ok {
+			return
+		}
+		sum.References = append(sum.References, newReferenceSite(sum, tree, n, ReferenceKindOpaque, nil))
+	})
+}
+
+func hasIncludeAlias(sum *DocumentSummary, alias string) bool {
+	for _, inc := range sum.Includes {
+		if inc.Alias == alias {
+			return true
+		}
+	}
+	return false
 }
 
 func symbolKindForNodeKind(kind string) (SymbolKind, bool) {
