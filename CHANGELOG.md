@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.4.1](https://github.com/kpumuk/thrift-weaver/compare/v0.4.0...v0.4.1) (2026-12-02)
+
+
+### Bug Fixes
+
+* **index:** refuse renames that would break the workspace and bind value uses ([#171](https://github.com/kpumuk/thrift-weaver/issues/171)) ([e1475f4](https://github.com/kpumuk/thrift-weaver/commit/e1475f4f4b5867bcfcd322a5b4cb3eaf196cb6b6))
+
+
+### Dependencies
+
+* **deps:** bump actions/setup-go from 7.0.0 to 7.1.0 ([#165](https://github.com/kpumuk/thrift-weaver/issues/165)) ([d464346](https://github.com/kpumuk/thrift-weaver/commit/d464346474413be416944cf4afefdf15e974c87c))
+* **deps:** bump amannn/action-semantic-pull-request from 6.1.2 to 6.1.3 ([#166](https://github.com/kpumuk/thrift-weaver/issues/166)) ([6be2da2](https://github.com/kpumuk/thrift-weaver/commit/6be2da2b40b706e06b3b15de9022832efcbf1370))
+* **deps:** bump jdx/mise-action from 5.2.9 to 5.3.0 ([#169](https://github.com/kpumuk/thrift-weaver/issues/169)) ([0304a37](https://github.com/kpumuk/thrift-weaver/commit/0304a379f67f26d30ca484e1534f9fc72e1a7c74))
+* **deps:** bump vscode-languageclient from 11.0.0 to 11.0.1 in /editors/vscode ([#168](https://github.com/kpumuk/thrift-weaver/issues/168)) ([1437d19](https://github.com/kpumuk/thrift-weaver/commit/1437d19be7884dbe359270defc471f48d80ecbd6))
+* **deps:** bump zizmorcore/zizmor-action from 0.8.1 to 0.9.2 ([#167](https://github.com/kpumuk/thrift-weaver/issues/167)) ([2739a99](https://github.com/kpumuk/thrift-weaver/commit/2739a99ac8bb08bf0570d25eb5a132dabac5c8a0))
+
 ## [0.4.0](https://github.com/kpumuk/thrift-weaver/compare/v0.3.5...v0.4.0) (2026-11-29)
 
 
