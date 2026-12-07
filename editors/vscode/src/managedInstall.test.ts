@@ -3,6 +3,7 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import * as zlib from 'node:zlib';
 import { test } from 'node:test';
 
 import * as tar from 'tar';
@@ -608,4 +609,74 @@ test('assertSafeArchiveEntryPath rejects traversal and absolute paths', () => {
   }
   assert.doesNotThrow(() => assertSafeArchiveEntryPath('bin/thriftls'));
   assert.doesNotThrow(() => assertSafeArchiveEntryPath('thriftls'));
+});
+
+// Builds a .tar.gz from raw headers, so it can hold entries that tar.c would
+// never write, such as a path with `..` or a chain of symbolic links.
+function rawTarGz(entries: { path: string; type: 'File' | 'SymbolicLink'; linkpath?: string; body?: string }[]): Uint8Array {
+  const blocks: Uint8Array[] = [];
+  for (const entry of entries) {
+    const body = Buffer.from(entry.body ?? '', 'utf8');
+    const header = new tar.Header({
+      path: entry.path,
+      type: entry.type,
+      linkpath: entry.linkpath,
+      mode: 0o755,
+      size: body.byteLength,
+      mtime: new Date(0),
+    });
+    const block = Buffer.alloc(512);
+    header.encode(block, 0);
+    blocks.push(block, body, Buffer.alloc((512 - (body.byteLength % 512)) % 512));
+  }
+  blocks.push(Buffer.alloc(1024));
+  return zlib.gzipSync(Buffer.concat(blocks));
+}
+
+test('installManagedThriftls refuses an archive with an entry or link that leaves the install directory', async () => {
+  const binary = { path: 'bin/thriftls', type: 'File' as const, body: '#!/bin/sh\necho ok\n' };
+  const archives = {
+    traversal: rawTarGz([{ path: '../evil.txt', type: 'File', body: 'x' }, binary]),
+    // Each link is inside the directory on its own, but esc resolves through
+    // l1 to the parent of the extraction directory.
+    symlinkChain: rawTarGz([
+      { path: 'l1', type: 'SymbolicLink', linkpath: '.' },
+      { path: 'esc', type: 'SymbolicLink', linkpath: 'l1/../outside.txt' },
+      binary,
+    ]),
+  };
+
+  for (const [name, archive] of Object.entries(archives)) {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'thrift-weaver-test-install-unsafe-'));
+    const storageDir = path.join(root, 'storage');
+    await fs.mkdir(storageDir);
+    const manifestURL = 'https://example.invalid/manifest.json';
+    const archiveURL = 'https://example.invalid/thriftls_1.0.0_linux_amd64.tar.gz';
+    const manifest = manifestJSON('1.0.0', {
+      os: 'linux',
+      arch: 'amd64',
+      url: archiveURL,
+      sha: sha256Hex(archive),
+      size: archive.byteLength,
+      filename: 'thriftls_1.0.0_linux_amd64.tar.gz',
+    });
+    const data = new Map<string, Uint8Array>([
+      [manifestURL, Buffer.from(manifest, 'utf8')],
+      [archiveURL, archive],
+    ]);
+
+    try {
+      await assert.rejects(
+        installManagedThriftls(
+          { manifestURL, storageDir, platform: { os: 'linux', arch: 'amd64' } },
+          { fetchBytes: async (url) => data.get(url) ?? assert.fail(`unexpected URL ${url}`) },
+        ),
+        /unsafe archive entry path|linkpath/,
+        name,
+      );
+      await assert.rejects(fs.access(path.join(root, 'evil.txt')), name);
+    } finally {
+      await fs.rm(root, { recursive: true, force: true });
+    }
+  }
 });

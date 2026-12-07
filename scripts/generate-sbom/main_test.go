@@ -79,7 +79,7 @@ func TestRunListsShippedPayloadOnly(t *testing.T) {
 	if c := byName["tree-sitter"]; c.Pedigree == nil || len(c.Pedigree.Ancestors) != 1 || c.Pedigree.Ancestors[0].Version != "v0.25.0" {
 		t.Errorf("tree-sitter component=%+v", c)
 	}
-	for _, name := range []string{"adm-zip", "tar", "vscode-languageclient", "@isaacs/fs-minipass", "yallist"} {
+	for _, name := range []string{"adm-zip", "tar", "vscode-languageclient", "vscode-jsonrpc", "brace-expansion"} {
 		if c, ok := byName[name]; !ok || prop(c, propShippedIn) != "vsix" {
 			t.Errorf("missing bundled npm package %s", name)
 		}

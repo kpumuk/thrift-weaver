@@ -565,7 +565,6 @@ async function extractZipSafe(archivePath: string, extractDir: string): Promise<
 async function extractTarGzSafe(archivePath: string, extractDir: string): Promise<void> {
   await tar.t({
     file: archivePath,
-    gzip: true,
     onReadEntry(entry: { path: string }): void {
       assertSafeArchiveEntryPath(entry.path);
     },
@@ -574,7 +573,6 @@ async function extractTarGzSafe(archivePath: string, extractDir: string): Promis
   await tar.x({
     file: archivePath,
     cwd: extractDir,
-    gzip: true,
     strict: true,
   });
 }
