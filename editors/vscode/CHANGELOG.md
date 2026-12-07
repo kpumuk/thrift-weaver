@@ -13,10 +13,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Changed
+
+- The extension now requires VS Code 1.101 or later, the first release that runs extensions on Node.js 22, which tar 8 needs. VS Code 1.91 to 1.100 keeps the last extension release that supports it, and that release still installs and updates `thriftls`.
+
 ### Fixed
 
 - Workspace symbol search no longer slows down quadratically with the number of symbols in a file (4,000 structs took about 1.5 s, now about 0.02 s), and a `.thrift` file deleted outside the editor no longer makes workspace symbols, go to definition, and find references fail with "no such file or directory"; results in that file are left out instead.
 - Rename no longer reports success while leaving the workspace broken: it is refused, with the reason and location, when the new name is already declared in the file or when a use of the old name sits in code with syntax errors or behind an include alias shared by two files; and renaming a const or enum now also updates its uses in constant values and field defaults such as `shared.Color.RED`, which find references now lists too.
+
+### Security
+
+- Managed install now extracts `thriftls` `.tar.gz` archives with tar 8, which refuses symbolic links in an archive that resolve outside the install directory; tar 7 let several such links through (for example GHSA-3wwj-8j6r-q339 and GHSA-hqgx-p3r3-2cfg).
 
 
 ## [v0.4.0] - 2026-11-29
