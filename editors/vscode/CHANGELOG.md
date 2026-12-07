@@ -13,6 +13,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+
+## [v1.0.0] - 2026-12-07
+
 ### Changed
 
 - The extension now requires VS Code 1.101 or later, the first release that runs extensions on Node.js 22, which tar 8 needs. VS Code 1.91 to 1.100 keeps the last extension release that supports it, and that release still installs and updates `thriftls`.
@@ -171,7 +174,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Shipped extension packages as `.vsix` assets on GitHub releases.
 
-[Unreleased]: https://github.com/kpumuk/thrift-weaver/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/kpumuk/thrift-weaver/compare/v1.0.0...HEAD
+[v1.0.0]: https://github.com/kpumuk/thrift-weaver/compare/v0.4.0...v1.0.0
 [v0.4.0]: https://github.com/kpumuk/thrift-weaver/compare/v0.3.5...v0.4.0
 [v0.3.5]: https://github.com/kpumuk/thrift-weaver/compare/v0.3.4...v0.3.5
 [v0.3.4]: https://github.com/kpumuk/thrift-weaver/compare/v0.3.3...v0.3.4
