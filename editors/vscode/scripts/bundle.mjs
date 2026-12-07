@@ -8,7 +8,7 @@ const ctx = await context({
   bundle: true,
   format: 'cjs',
   platform: 'node',
-  target: 'node18',
+  target: 'node22',
   sourcemap: true,
   sourcesContent: false,
   external: ['vscode'],

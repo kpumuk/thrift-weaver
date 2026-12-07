@@ -865,6 +865,13 @@ Non-goal in v1:
 
 - Implementing language semantics in the extension. All parsing/formatting/diagnostics logic lives in `thriftls`.
 
+### Supported VS Code Versions
+
+- The extension supports VS Code 1.101.0 and later (`engines.vscode: ^1.101.0`), and `package.json` declares `@types/vscode` with the same `^1.101.0` range.
+- VS Code 1.101.0 is the first release whose extension host runs Node.js 22 (Electron 35.5.1 with Node.js 22.15.1, and Node.js 22.15.1 in the remote server), so the extension is bundled for `node22`.
+- Runtime dependencies bundled into the extension must support Node.js 22. The managed install extracts `.tar.gz` archives with `tar` 8, which requires Node.js 22 or later; `tar` 7 receives no fixes for the archive extraction advisories fixed in 8.0.0.
+- Raising the floor needs an update to this section and a `Changed` entry in the VS Code changelog. Users on older VS Code keep the last extension release that supports their version; VS Code does not offer them newer ones.
+
 ### Binary Packaging Strategy
 
 v1 decision (managed install):
