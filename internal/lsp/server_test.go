@@ -498,7 +498,10 @@ func TestServerRunPublishesDebouncedLintDiagnosticsAfterDidChange(t *testing.T) 
 		}),
 	})
 
-	waitForWorkspaceLintPropagation()
+	// didChange publishes syntax diagnostics at once and lint after the debounce.
+	waitForDiagnostics(t, out, "file:///debounced.thrift", 2, func(published [][]Diagnostic) bool {
+		return len(published) >= 2
+	})
 	stopServerAsync(t, pw, errCh)
 
 	notifications := collectPublishDiagnosticsMessages(t, readAllFrames(t, out.Bytes()))
@@ -807,7 +810,9 @@ func TestServerRunSuppressesStaleWorkspaceDiagnostics(t *testing.T) {
 	mainText := string(testutil.ReadFile(t, mainPath))
 
 	s := NewServer()
-	s.setLintDebounceForTesting(40 * time.Millisecond)
+	// The version 3 change must arrive before version 2's lint fires, so keep
+	// the debounce well above the 20ms gap between the two changes.
+	s.setLintDebounceForTesting(200 * time.Millisecond)
 	pw, out, errCh := runServerAsync(t, s)
 
 	writeReqFrame(t, pw, Request{
@@ -849,7 +854,10 @@ func TestServerRunSuppressesStaleWorkspaceDiagnostics(t *testing.T) {
 		}),
 	})
 
-	waitForWorkspaceLintPropagation()
+	// Version 3 gets syntax diagnostics at once and lint after the debounce.
+	waitForDiagnostics(t, out, mainURI, 3, func(published [][]Diagnostic) bool {
+		return len(published) >= 2
+	})
 	stopServerAsync(t, pw, errCh)
 
 	notifications := diagnosticsForURI(t, readAllFrames(t, out.Bytes()), mainURI)
@@ -878,28 +886,6 @@ func TestServerRunUpdatesWorkspaceDiagnosticsForShadowedDependents(t *testing.T)
 	s := NewServer()
 	s.setLintDebounceForTesting(10 * time.Millisecond)
 	pw, out, errCh := runServerAsync(t, s)
-	waitForMainDiagnostics := func(want string, matches func([]Diagnostic) bool) {
-		t.Helper()
-		deadline := time.NewTimer(5 * time.Second)
-		defer deadline.Stop()
-		tick := time.NewTicker(5 * time.Millisecond)
-		defer tick.Stop()
-		for {
-			diagnostics := diagnosticsForURI(t, readFrames(t, out.Bytes(), true), mainURI)
-			if len(diagnostics) > 0 {
-				latest := diagnostics[len(diagnostics)-1]
-				if latest.Version != nil && *latest.Version == 1 && matches(latest.Diagnostics) {
-					return
-				}
-			}
-			select {
-			case <-tick.C:
-			case <-deadline.C:
-				t.Fatalf("waiting for %s on %s: got %+v", want, mainURI, diagnostics)
-			}
-		}
-	}
-	noDiagnostics := func(diagnostics []Diagnostic) bool { return len(diagnostics) == 0 }
 
 	writeReqFrame(t, pw, Request{
 		JSONRPC: JSONRPCVersion,
@@ -916,7 +902,13 @@ func TestServerRunUpdatesWorkspaceDiagnosticsForShadowedDependents(t *testing.T)
 			TextDocument: TextDocumentItem{URI: mainURI, Version: 1, Text: string(testutil.ReadFile(t, mainPath))},
 		}),
 	})
-	waitForMainDiagnostics("initial empty diagnostics", noDiagnostics)
+
+	// didOpen schedules workspace discovery before it publishes, so once main's
+	// first publish is out, an idle discovery means the on-disk files are loaded.
+	waitForDiagnostics(t, out, mainURI, 1, func(published [][]Diagnostic) bool {
+		return len(published) > 0
+	})
+	waitForWorkspaceDiscoveryIdle(t, s)
 
 	writeReqFrame(t, pw, Request{
 		JSONRPC: JSONRPCVersion,
@@ -925,8 +917,10 @@ func TestServerRunUpdatesWorkspaceDiagnosticsForShadowedDependents(t *testing.T)
 			TextDocument: TextDocumentItem{URI: sharedURI, Version: 1, Text: "struct Person {\n  1: string name,\n}\n"},
 		}),
 	})
-	waitForMainDiagnostics("unknown qualified reference after opening the shadow", func(diagnostics []Diagnostic) bool {
-		return containsDiagnosticCode(diagnostics, "LINT_QUALIFIED_REFERENCE_UNKNOWN")
+
+	// The open shared.thrift defines Person instead of User, so shared.User is unknown.
+	waitForDiagnostics(t, out, mainURI, 1, func(published [][]Diagnostic) bool {
+		return len(published) > 0 && containsDiagnosticCode(published[len(published)-1], "LINT_QUALIFIED_REFERENCE_UNKNOWN")
 	})
 
 	writeReqFrame(t, pw, Request{
@@ -934,13 +928,12 @@ func TestServerRunUpdatesWorkspaceDiagnosticsForShadowedDependents(t *testing.T)
 		Method:  "textDocument/didClose",
 		Params:  mustJSON(t, DidCloseParams{TextDocument: TextDocumentIdentifier{URI: sharedURI}}),
 	})
-	waitForMainDiagnostics("cleared diagnostics after closing the shadow", noDiagnostics)
-	stopServerAsync(t, pw, errCh)
 
-	mainDiagnostics := diagnosticsForURI(t, readAllFrames(t, out.Bytes()), mainURI)
-	if len(latestDiagnosticsForVersion(t, mainDiagnostics, 1).Diagnostics) != 0 {
-		t.Fatalf("expected latest main diagnostics to clear after closing shadow, got %+v", latestDiagnosticsForVersion(t, mainDiagnostics, 1).Diagnostics)
-	}
+	// Closing it restores the on-disk User, so main's diagnostics clear.
+	waitForDiagnostics(t, out, mainURI, 1, func(published [][]Diagnostic) bool {
+		return len(published[len(published)-1]) == 0
+	})
+	stopServerAsync(t, pw, errCh)
 }
 
 func TestServerNavigationQueriesUseLoadedGraphBeforeDiscoveryCompletes(t *testing.T) {
@@ -1924,8 +1917,8 @@ func TestServerRunWorkspaceDiagnosticsBypassGitIgnoreForExplicitIncludes(t *test
 	mainURI := mustCanonicalURI(t, mainPath)
 
 	s := NewServer()
-	var out bytes.Buffer
-	s.attachRuntime(t.Context(), &out)
+	out := &lockedBuffer{}
+	s.attachRuntime(t.Context(), out)
 	defer s.detachRuntime()
 
 	if _, err := s.Initialize(context.Background(), InitializeParams{
@@ -1938,7 +1931,7 @@ func TestServerRunWorkspaceDiagnosticsBypassGitIgnoreForExplicitIncludes(t *test
 	}); err != nil {
 		t.Fatalf("DidOpen: %v", err)
 	}
-	waitForWorkspaceLintPropagation()
+	waitForWorkspaceDiscoveryIdle(t, s)
 	if err := s.publishDiagnosticsForURI(context.Background(), mainURI); err != nil {
 		t.Fatalf("publishDiagnosticsForURI: %v", err)
 	}
@@ -2442,7 +2435,7 @@ func runServerAsync(t *testing.T, s *Server) (*io.PipeWriter, *lockedBuffer, <-c
 		_ = pr.Close()
 	})
 
-	out := new(lockedBuffer)
+	out := &lockedBuffer{}
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- s.Run(context.Background(), pr, out)
@@ -2462,8 +2455,44 @@ func stopServerAsync(t *testing.T, pw *io.PipeWriter, errCh <-chan error) {
 	}
 }
 
-func waitForWorkspaceLintPropagation() {
-	time.Sleep(150 * time.Millisecond)
+// waitForDiagnostics polls output from a running server until the diagnostics
+// published for uri at version, oldest first, satisfy done. Stopping the
+// server cancels pending lint, so a test must not stop it before the publish
+// it asserts on has been written.
+func waitForDiagnostics(t *testing.T, out *lockedBuffer, uri string, version int32, done func(published [][]Diagnostic) bool) {
+	t.Helper()
+
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		// The last frame may still be half written; parse only complete frames.
+		br := bufio.NewReader(bytes.NewReader(out.Bytes()))
+		var frames []testFrame
+		for {
+			body, err := readFramedMessage(br)
+			if err != nil {
+				break
+			}
+			var msg Request
+			if err := json.Unmarshal(body, &msg); err != nil {
+				t.Fatalf("json.Unmarshal frame: %v", err)
+			}
+			frames = append(frames, testFrame{body: body, msg: msg})
+		}
+
+		var published [][]Diagnostic
+		for _, diag := range diagnosticsForURI(t, frames, uri) {
+			if diag.Version != nil && *diag.Version == version {
+				published = append(published, diag.Diagnostics)
+			}
+		}
+		if done(published) {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("timed out waiting for diagnostics on %s version %d; published: %+v", uri, version, published)
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
 }
 
 func publishWorkspaceDiagnosticsForCurrentSnapshot(t *testing.T, s *Server, uri string) error {
@@ -2741,17 +2770,12 @@ type testFrame struct {
 
 func readAllFrames(t *testing.T, raw []byte) []testFrame {
 	t.Helper()
-	return readFrames(t, raw, false)
-}
-
-func readFrames(t *testing.T, raw []byte, allowPartial bool) []testFrame {
-	t.Helper()
 	br := bufio.NewReader(bytes.NewReader(raw))
 	var out []testFrame
 	for {
 		body, err := readFramedMessage(br)
 		if err != nil {
-			if errors.Is(err, io.EOF) || (allowPartial && errors.Is(err, io.ErrUnexpectedEOF)) {
+			if errors.Is(err, io.EOF) {
 				break
 			}
 			t.Fatalf("readFramedMessage: %v", err)
