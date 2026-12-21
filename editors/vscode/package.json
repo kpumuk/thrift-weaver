@@ -165,7 +165,7 @@
     "@vscode/vsce": "^4.1.1",
     "esbuild": "^0.28.2",
     "ovsx": "^1.4.0",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^7.0.2",
     "vscode-oniguruma": "^2.0.1",
     "vscode-textmate": "^9.4.1"
