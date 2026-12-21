@@ -878,6 +878,28 @@ func TestServerRunUpdatesWorkspaceDiagnosticsForShadowedDependents(t *testing.T)
 	s := NewServer()
 	s.setLintDebounceForTesting(10 * time.Millisecond)
 	pw, out, errCh := runServerAsync(t, s)
+	waitForMainDiagnostics := func(want string, matches func([]Diagnostic) bool) {
+		t.Helper()
+		deadline := time.NewTimer(5 * time.Second)
+		defer deadline.Stop()
+		tick := time.NewTicker(5 * time.Millisecond)
+		defer tick.Stop()
+		for {
+			diagnostics := diagnosticsForURI(t, readFrames(t, out.Bytes(), true), mainURI)
+			if len(diagnostics) > 0 {
+				latest := diagnostics[len(diagnostics)-1]
+				if latest.Version != nil && *latest.Version == 1 && matches(latest.Diagnostics) {
+					return
+				}
+			}
+			select {
+			case <-tick.C:
+			case <-deadline.C:
+				t.Fatalf("waiting for %s on %s: got %+v", want, mainURI, diagnostics)
+			}
+		}
+	}
+	noDiagnostics := func(diagnostics []Diagnostic) bool { return len(diagnostics) == 0 }
 
 	writeReqFrame(t, pw, Request{
 		JSONRPC: JSONRPCVersion,
@@ -894,8 +916,7 @@ func TestServerRunUpdatesWorkspaceDiagnosticsForShadowedDependents(t *testing.T)
 			TextDocument: TextDocumentItem{URI: mainURI, Version: 1, Text: string(testutil.ReadFile(t, mainPath))},
 		}),
 	})
-
-	waitForWorkspaceLintPropagation()
+	waitForMainDiagnostics("initial empty diagnostics", noDiagnostics)
 
 	writeReqFrame(t, pw, Request{
 		JSONRPC: JSONRPCVersion,
@@ -904,22 +925,19 @@ func TestServerRunUpdatesWorkspaceDiagnosticsForShadowedDependents(t *testing.T)
 			TextDocument: TextDocumentItem{URI: sharedURI, Version: 1, Text: "struct Person {\n  1: string name,\n}\n"},
 		}),
 	})
-
-	waitForWorkspaceLintPropagation()
+	waitForMainDiagnostics("unknown qualified reference after opening the shadow", func(diagnostics []Diagnostic) bool {
+		return containsDiagnosticCode(diagnostics, "LINT_QUALIFIED_REFERENCE_UNKNOWN")
+	})
 
 	writeReqFrame(t, pw, Request{
 		JSONRPC: JSONRPCVersion,
 		Method:  "textDocument/didClose",
 		Params:  mustJSON(t, DidCloseParams{TextDocument: TextDocumentIdentifier{URI: sharedURI}}),
 	})
-
-	waitForWorkspaceLintPropagation()
+	waitForMainDiagnostics("cleared diagnostics after closing the shadow", noDiagnostics)
 	stopServerAsync(t, pw, errCh)
 
 	mainDiagnostics := diagnosticsForURI(t, readAllFrames(t, out.Bytes()), mainURI)
-	if !diagnosticsContainCode(mainDiagnostics, "LINT_QUALIFIED_REFERENCE_UNKNOWN") {
-		t.Fatalf("missing dependent workspace diagnostics after shadowing include: %+v", mainDiagnostics)
-	}
 	if len(latestDiagnosticsForVersion(t, mainDiagnostics, 1).Diagnostics) != 0 {
 		t.Fatalf("expected latest main diagnostics to clear after closing shadow, got %+v", latestDiagnosticsForVersion(t, mainDiagnostics, 1).Diagnostics)
 	}
@@ -2416,7 +2434,7 @@ func writeReqFrame(t *testing.T, w io.Writer, req Request) {
 	}
 }
 
-func runServerAsync(t *testing.T, s *Server) (*io.PipeWriter, *bytes.Buffer, <-chan error) {
+func runServerAsync(t *testing.T, s *Server) (*io.PipeWriter, *lockedBuffer, <-chan error) {
 	t.Helper()
 
 	pr, pw := io.Pipe()
@@ -2424,7 +2442,7 @@ func runServerAsync(t *testing.T, s *Server) (*io.PipeWriter, *bytes.Buffer, <-c
 		_ = pr.Close()
 	})
 
-	out := new(bytes.Buffer)
+	out := new(lockedBuffer)
 	errCh := make(chan error, 1)
 	go func() {
 		errCh <- s.Run(context.Background(), pr, out)
@@ -2723,12 +2741,17 @@ type testFrame struct {
 
 func readAllFrames(t *testing.T, raw []byte) []testFrame {
 	t.Helper()
+	return readFrames(t, raw, false)
+}
+
+func readFrames(t *testing.T, raw []byte, allowPartial bool) []testFrame {
+	t.Helper()
 	br := bufio.NewReader(bytes.NewReader(raw))
 	var out []testFrame
 	for {
 		body, err := readFramedMessage(br)
 		if err != nil {
-			if errors.Is(err, io.EOF) {
+			if errors.Is(err, io.EOF) || (allowPartial && errors.Is(err, io.ErrUnexpectedEOF)) {
 				break
 			}
 			t.Fatalf("readFramedMessage: %v", err)

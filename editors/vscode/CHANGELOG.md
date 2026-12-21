@@ -25,6 +25,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Security
 
 - Managed install now extracts `thriftls` `.tar.gz` archives with tar 8, which refuses symbolic links in an archive that resolve outside the install directory; tar 7 let several such links through (for example GHSA-3wwj-8j6r-q339 and GHSA-hqgx-p3r3-2cfg).
+- Updated the bundled `semver` and `minimatch` dependencies to address GHSA-rfgr-cjwv-66j6 and GHSA-3924-r96c-gp9w.
+- `thriftls` now ships with Go 1.27.5, which fixes GO-2026-7038, GO-2026-7049, GO-2026-7051, and GO-2026-7052.
 
 
 ## [v0.4.0] - 2026-11-29
