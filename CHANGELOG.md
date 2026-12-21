@@ -1,5 +1,42 @@
 # Changelog
 
+## [1.0.0](https://github.com/kpumuk/thrift-weaver/compare/v0.4.0...v1.0.0) (2026-12-21)
+
+
+### ⚠ BREAKING CHANGES
+
+* **vscode:** bump tar to 8.0.3 and require VS Code 1.101 ([#175](https://github.com/kpumuk/thrift-weaver/issues/175))
+
+### Bug Fixes
+
+* **index:** refuse renames that would break the workspace and bind value uses ([#171](https://github.com/kpumuk/thrift-weaver/issues/171)) ([e1475f4](https://github.com/kpumuk/thrift-weaver/commit/e1475f4f4b5867bcfcd322a5b4cb3eaf196cb6b6))
+* **vscode:** patch semver and minimatch dependencies ([#189](https://github.com/kpumuk/thrift-weaver/issues/189)) ([94231cd](https://github.com/kpumuk/thrift-weaver/commit/94231cd1b0691386373e72c2b762f6a75853ea7d))
+
+
+### Dependencies
+
+* bump Go to 1.27.5 ([#192](https://github.com/kpumuk/thrift-weaver/issues/192)) ([2e50857](https://github.com/kpumuk/thrift-weaver/commit/2e50857956cfddc58b16b2fc3386aa3ec363448a))
+* **deps-dev:** bump @types/node from 26.6.11 to 26.6.12 in /editors/vscode ([#184](https://github.com/kpumuk/thrift-weaver/issues/184)) ([d4df19b](https://github.com/kpumuk/thrift-weaver/commit/d4df19b320ef381733436aeef98edc72a175a6c0))
+* **deps-dev:** bump @types/node from 26.6.6 to 26.6.11 in /editors/vscode ([#176](https://github.com/kpumuk/thrift-weaver/issues/176)) ([17117e0](https://github.com/kpumuk/thrift-weaver/commit/17117e0cdd5b62c06afb10b815901838824df819))
+* **deps-dev:** bump ovsx from 1.4.0 to 1.5.0 in /editors/vscode ([#188](https://github.com/kpumuk/thrift-weaver/issues/188)) ([b188fe6](https://github.com/kpumuk/thrift-weaver/commit/b188fe640dfea949a85cc32d3f3c98c6bf3682cf))
+* **deps-dev:** bump tsx from 4.23.15 to 4.23.16 in /editors/vscode ([#187](https://github.com/kpumuk/thrift-weaver/issues/187)) ([a634d86](https://github.com/kpumuk/thrift-weaver/commit/a634d86c160b61c8d6f673564587ec548966923a))
+* **deps-dev:** bump vscode-textmate from 9.3.2 to 9.4.0 in /editors/vscode ([#177](https://github.com/kpumuk/thrift-weaver/issues/177)) ([fed16b1](https://github.com/kpumuk/thrift-weaver/commit/fed16b1966feb8dbda8fbea2d9b8e39bff169ab6))
+* **deps-dev:** bump vscode-textmate from 9.4.0 to 9.4.1 in /editors/vscode ([#179](https://github.com/kpumuk/thrift-weaver/issues/179)) ([b92a232](https://github.com/kpumuk/thrift-weaver/commit/b92a23260e6ec651d20b161550bb512b0fa56fdd))
+* **deps:** bump actions/setup-go from 7.0.0 to 7.1.0 ([#165](https://github.com/kpumuk/thrift-weaver/issues/165)) ([d464346](https://github.com/kpumuk/thrift-weaver/commit/d464346474413be416944cf4afefdf15e974c87c))
+* **deps:** bump actions/setup-node from 7.1.0 to 7.2.0 ([#178](https://github.com/kpumuk/thrift-weaver/issues/178)) ([1e15e2c](https://github.com/kpumuk/thrift-weaver/commit/1e15e2ca7826f53f285d9265d39ed24e9b9c670d))
+* **deps:** bump amannn/action-semantic-pull-request from 6.1.2 to 6.1.3 ([#166](https://github.com/kpumuk/thrift-weaver/issues/166)) ([6be2da2](https://github.com/kpumuk/thrift-weaver/commit/6be2da2b40b706e06b3b15de9022832efcbf1370))
+* **deps:** bump amannn/action-semantic-pull-request from 6.1.3 to 6.1.4 ([#172](https://github.com/kpumuk/thrift-weaver/issues/172)) ([9709661](https://github.com/kpumuk/thrift-weaver/commit/9709661f98a3c3f2dca7f54deae4b1d2a2a014a7))
+* **deps:** bump golang.org/x/vuln from 1.10.0 to 1.11.0 ([#182](https://github.com/kpumuk/thrift-weaver/issues/182)) ([98f7847](https://github.com/kpumuk/thrift-weaver/commit/98f7847042d86b8305449811933a08c18df99c09))
+* **deps:** bump googleapis/release-please-action from 5.0.0 to 5.0.2 ([#183](https://github.com/kpumuk/thrift-weaver/issues/183)) ([203e025](https://github.com/kpumuk/thrift-weaver/commit/203e025f0ea062f77caec8f2255193a80183c3ac))
+* **deps:** bump jdx/mise-action from 5.2.9 to 5.3.0 ([#169](https://github.com/kpumuk/thrift-weaver/issues/169)) ([0304a37](https://github.com/kpumuk/thrift-weaver/commit/0304a379f67f26d30ca484e1534f9fc72e1a7c74))
+* **deps:** bump jdx/mise-action from 5.3.0 to 5.4.0 ([#173](https://github.com/kpumuk/thrift-weaver/issues/173)) ([c622e0c](https://github.com/kpumuk/thrift-weaver/commit/c622e0ca4021dc7830cf8ae37c499fb373cd88db))
+* **deps:** bump jdx/mise-action from 5.4.0 to 5.6.1 ([#185](https://github.com/kpumuk/thrift-weaver/issues/185)) ([31f033c](https://github.com/kpumuk/thrift-weaver/commit/31f033cc5491d90abbd07985bdeea326cc9ec182))
+* **deps:** bump tar from 8.0.3 to 8.1.8 in /editors/vscode ([#186](https://github.com/kpumuk/thrift-weaver/issues/186)) ([6291c7a](https://github.com/kpumuk/thrift-weaver/commit/6291c7a2c5b7b9b8a1905d02f9d5620f6a13bef5))
+* **deps:** bump vscode-languageclient from 11.0.0 to 11.0.1 in /editors/vscode ([#168](https://github.com/kpumuk/thrift-weaver/issues/168)) ([1437d19](https://github.com/kpumuk/thrift-weaver/commit/1437d19be7884dbe359270defc471f48d80ecbd6))
+* **deps:** bump vscode-languageclient from 11.0.1 to 12.0.0 in /editors/vscode ([#174](https://github.com/kpumuk/thrift-weaver/issues/174)) ([311624c](https://github.com/kpumuk/thrift-weaver/commit/311624c7c215429cd8a46991c0a0dc4a83b3bf33))
+* **deps:** bump zizmorcore/zizmor-action from 0.8.1 to 0.9.2 ([#167](https://github.com/kpumuk/thrift-weaver/issues/167)) ([2739a99](https://github.com/kpumuk/thrift-weaver/commit/2739a99ac8bb08bf0570d25eb5a132dabac5c8a0))
+* **vscode:** bump tar to 8.0.3 and require VS Code 1.101 ([#175](https://github.com/kpumuk/thrift-weaver/issues/175)) ([42777da](https://github.com/kpumuk/thrift-weaver/commit/42777dae60bb2ac9533f1511e0b6af1bfde0d6c4))
+
 ## [0.4.0](https://github.com/kpumuk/thrift-weaver/compare/v0.3.5...v0.4.0) (2026-11-29)
 
 
