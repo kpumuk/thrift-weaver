@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ### Security
 
 - Managed install now extracts `thriftls` `.tar.gz` archives with tar 8, which refuses symbolic links in an archive that resolve outside the install directory; tar 7 let several such links through (for example GHSA-3wwj-8j6r-q339 and GHSA-hqgx-p3r3-2cfg).
+- `thriftls` is now built with Go 1.27.5 instead of Go 1.27.4, which has GO-2026-7049, GO-2026-7051 and GO-2026-7052 in `net/http` and GO-2026-7038 in `encoding/json`.
 
 
 ## [v0.4.0] - 2026-11-29
