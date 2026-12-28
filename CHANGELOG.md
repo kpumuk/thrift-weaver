@@ -1,5 +1,15 @@
 # Changelog
 
+## [1.0.1](https://github.com/kpumuk/thrift-weaver/compare/v1.0.0...v1.0.1) (2026-12-28)
+
+
+### Dependencies
+
+* **deps-dev:** bump typescript from 7.0.2 to 7.1.2 in /editors/vscode ([#196](https://github.com/kpumuk/thrift-weaver/issues/196)) ([dc8f579](https://github.com/kpumuk/thrift-weaver/commit/dc8f579bd37439347f15940a9517fc6a2c57efd9))
+* **deps:** bump googleapis/release-please-action from 5.0.2 to 5.0.4 ([#194](https://github.com/kpumuk/thrift-weaver/issues/194)) ([a1a2dc5](https://github.com/kpumuk/thrift-weaver/commit/a1a2dc5cac251257792509db243a001d59c6f43b))
+* **deps:** bump jdx/mise-action from 5.6.1 to 5.6.2 ([#193](https://github.com/kpumuk/thrift-weaver/issues/193)) ([6de08ba](https://github.com/kpumuk/thrift-weaver/commit/6de08bae7e1caf754a40dbfe253a8823920d89c4))
+* **deps:** bump tar from 8.1.8 to 8.1.12 in /editors/vscode ([#195](https://github.com/kpumuk/thrift-weaver/issues/195)) ([2ab599f](https://github.com/kpumuk/thrift-weaver/commit/2ab599feb9d20a5ee9cb7a9ba582cb387242961b))
+
 ## [1.0.0](https://github.com/kpumuk/thrift-weaver/compare/v0.4.0...v1.0.0) (2026-12-21)
 
 
