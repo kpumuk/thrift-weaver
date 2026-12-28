@@ -14,6 +14,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 ## [Unreleased]
 
 
+## [v1.0.1] - 2026-12-28
+
+- No extension-specific user-visible changes in this release.
+
+
 ## [v1.0.0] - 2026-12-21
 
 ### Changed
@@ -176,7 +181,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - Shipped extension packages as `.vsix` assets on GitHub releases.
 
-[Unreleased]: https://github.com/kpumuk/thrift-weaver/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/kpumuk/thrift-weaver/compare/v1.0.1...HEAD
+[v1.0.1]: https://github.com/kpumuk/thrift-weaver/compare/v1.0.0...v1.0.1
 [v1.0.0]: https://github.com/kpumuk/thrift-weaver/compare/v0.4.0...v1.0.0
 [v0.4.0]: https://github.com/kpumuk/thrift-weaver/compare/v0.3.5...v0.4.0
 [v0.3.5]: https://github.com/kpumuk/thrift-weaver/compare/v0.3.4...v0.3.5
